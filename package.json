@@ -1,0 +1,20 @@
+{
+  "name": "ai-devtools",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CLI universal, ligera y de solo lectura para agentes IA y desarrolladores humanos (Node.js 22 + TypeScript, sin dependencias externas de ejecucion).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "bin": {
+    "aidev": "./bin/aidev.mjs"
+  },
+  "scripts": {
+    "aidev": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/*.test.ts",
+    "benchmark": "node --experimental-strip-types --disable-warning=ExperimentalWarning benchmarks/run-benchmarks.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
