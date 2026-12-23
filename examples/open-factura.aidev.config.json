@@ -1,0 +1,55 @@
+{
+  "projectName": "open-factura",
+  "relevantDirs": ["backend/src", "frontend/src", "e2e", "facturin/src", "docs"],
+  "excludedDirs": [
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    "coverage",
+    "backups",
+    "videos",
+    ".agents",
+    ".playwright-mcp",
+    ".ruff_cache",
+    "e2e/playwright-report",
+    "e2e/test-results",
+    "e2e/.auth",
+    "backend/certificates",
+    "backend/uploads",
+    "backend/data/sri-catalogs"
+  ],
+  "limits": {
+    "maxItems": 30,
+    "maxDiffBytes": 32768,
+    "maxFileBytes": 65536,
+    "maxReportBytes": 2097152
+  },
+  "reports": {
+    "vitestPaths": [
+      "backend/test-results/vitest.json",
+      "frontend/test-results/vitest.json"
+    ],
+    "playwrightPaths": ["e2e/results/raw"],
+    "jsonlPaths": ["e2e/results"]
+  },
+  "moduleGroups": {
+    "backend-accounting": ["backend/src/modules/accounting"],
+    "backend-inventory": ["backend/src/modules/inventory"],
+    "backend-ats": ["backend/src/modules/ats"],
+    "backend-migrations": ["backend/src/db/migrations"],
+    "backend-core": ["backend/src"],
+    "backend-tests": ["backend/tests"],
+    "frontend-ui": ["frontend/src/components", "frontend/src/pages"],
+    "frontend-core": ["frontend/src"],
+    "frontend-tests": ["frontend/tests"],
+    "e2e": ["e2e"],
+    "facturin": ["facturin"],
+    "docs": ["docs"]
+  },
+  "memoryThresholds": {
+    "warnPercent": 80,
+    "criticalPercent": 90,
+    "minFreeMb": 1200
+  }
+}

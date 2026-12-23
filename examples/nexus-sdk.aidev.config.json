@@ -1,0 +1,36 @@
+{
+  "projectName": "nexus-agent-sdk",
+  "relevantDirs": ["src", "packages", "tests", "docs"],
+  "excludedDirs": [
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    "coverage",
+    "vendor",
+    ".cache"
+  ],
+  "limits": {
+    "maxItems": 25,
+    "maxDiffBytes": 24576,
+    "maxFileBytes": 65536,
+    "maxReportBytes": 2097152
+  },
+  "reports": {
+    "vitestPaths": ["reports/vitest.json", "test-results/vitest.json"],
+    "playwrightPaths": ["e2e/results/raw"],
+    "jsonlPaths": ["benchmarks", "reports"]
+  },
+  "moduleGroups": {
+    "runtime": ["src/runtime", "src/agent"],
+    "providers": ["src/providers"],
+    "tools": ["src/tools"],
+    "routing": ["src/routing"],
+    "tests": ["tests", "test"]
+  },
+  "memoryThresholds": {
+    "warnPercent": 80,
+    "criticalPercent": 90,
+    "minFreeMb": 1200
+  }
+}
