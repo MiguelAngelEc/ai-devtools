@@ -1,0 +1,101 @@
+# Contrato CLI Universal — AI DevTools (`aidev`)
+
+Version de esquema: `1.0` | Version CLI: `0.1.0`
+
+## 1. Principios de diseno
+
+1. **Solo lectura por construccion:** Ningun comando de Fase 1 modifica archivos de proyectos inspeccionados, indice Git, configuraciones globales, bases de datos ni procesos del sistema.
+2. **Cero procesos residentes:** Cada invocacion arranca, consulta el minimo necesario, escribe salida acotada y termina liberando el 100% de la RAM.
+3. **Cero red y cero telemetria:** Ningun comando realiza `git fetch`, peticiones HTTP ni envio de metricas.
+4. **Argumentos estructurados:** Todos los subprocesos externos (`git`, `where.exe`, `tasklist.exe`, `ps`) se invocan mediante `execFile` con arreglos explicitos de argumentos (sin concatenacion de shell).
+5. **Separacion estricta de canales:**
+   - `stdout`: exclusivamente datos (JSON valido o salida textual del comando).
+   - `stderr`: exclusivamente errores (`aidev [CODE]: ...` o JSON de error si `--json` esta activo) y advertencias `[warn]` en modo humano no compacto.
+
+---
+
+## 2. Opciones universales
+
+| Flag | Tipo | Aplica a | Descripcion |
+|---|---|---|---|
+| `--help`, `-h` | Booleano | Todos | Imprime la ayuda del comando en `stdout` con codigo `0`. |
+| `--json` | Booleano | Todos | Emite salida JSON estructurada en `stdout`. |
+| `--compact` | Booleano | Todos | Minimiza campos y formato. Combinado con `--json` produce JSON minificado de una linea con claves compactas. |
+| `--limit <n>` | Entero `[1..1000]` | `processes`, `git summary`, `git diff`, `reports summary` | Tope de registros, archivos o fallos devueltos. |
+| `--max-bytes <n>` | Entero `[256..5000000]` | `git diff`, `reports summary` y texto humano | Tope de bytes de lectura/emision. |
+| `--project <ruta>` | Ruta | Todos | Directorio raiz del proyecto objetivo (defecto: `process.cwd()`). Validado con `realpathSync`. |
+| `--config <ruta>` | Ruta | Todos | Ruta explicita a `aidev.config.json` dentro de `--project`. |
+
+---
+
+## 3. Codigos de salida consistentes
+
+| Codigo | Constante | Significado |
+|---:|---|---|
+| `0` | `OK` | Ejecucion exitosa (incluye estados `ok` y `warn`, y resumen exitoso de reportes que contienen fallos de pruebas). |
+| `1` | `RUNTIME_ERROR` | Error operativo (directorio no es repositorio Git, no se hallaron reportes, fallo al consultar herramienta externa). |
+| `2` | `USAGE_OR_CONFIG_ERROR` | Flags desconocidos/invalidos, valores fuera de rango o `aidev.config.json` invalido (incluidos campos ejecutables prohibidos). |
+| `3` | `SECURITY_OR_RESOURCE_BLOCK` | Ruta fuera del proyecto, symlink de escape, acceso directo a archivo sensible o estado `critical` en `memory --fail-on-critical`. |
+
+---
+
+## 4. Envolventes JSON estables
+
+### 4.1 JSON completo (`--json`)
+
+```json
+{
+  "schemaVersion": "1.0",
+  "tool": "aidev",
+  "version": "0.1.0",
+  "command": "memory",
+  "readOnly": true,
+  "ok": true,
+  "exitCode": 0,
+  "projectRoot": "C:\\ruta\\al\\proyecto",
+  "warnings": [],
+  "data": {},
+  "meta": {
+    "durationMs": 4,
+    "truncated": false,
+    "outputBytes": 512,
+    "tokenEstimate": {
+      "approxTokens": 128,
+      "method": "utf8_bytes_div_4_approx",
+      "note": "Estimacion aproximada basada en bytes UTF-8 / 4; no es un conteo exacto de tokenizador."
+    }
+  }
+}
+```
+
+### 4.2 JSON compacto (`--json --compact`)
+
+Una sola linea, sin indentacion ni metadatos redundantes:
+
+```json
+{"cmd":"memory","ok":true,"code":0,"data":{"status":"ok","usedGb":11.5,"freeGb":4.15,"totalGb":15.65,"usedPct":73.5,"freeMb":4250}}
+```
+
+### 4.3 Error estructurado (`--json`, escrito en `stderr`)
+
+```json
+{"cmd":"memory","ok":false,"code":2,"error":{"code":"CLI_USAGE_ERROR","message":"..."}}
+```
+
+---
+
+## 5. Politica de estimacion de tokens y procesamiento incremental
+
+- **Estimacion de tokens:** Siempre se reporta como `approxTokens` junto a `method: "utf8_bytes_div_4_approx"` y nota explicita indicando que es una aproximacion por bytes UTF-8 dividida entre 4 (no sustituye al tokenizador interno de cada proveedor).
+- **Streaming / lectura acotada:**
+  - Los reportes `.jsonl` se leen linea por linea mediante `fs.createReadStream` + `node:readline`, cortando limpiamente al alcanzar `maxReportBytes` sin cargar el archivo completo en memoria.
+  - Los archivos JSON de reportes y archivos nuevos en `git diff --include-untracked` se leen con `readFileBounded` (`fs.readSync` con buffer acotado), detectando bytes nulos para descartar binarios antes de decodificar texto.
+
+---
+
+## 6. Reglas de seguridad y redaccion
+
+- **Exclusiones automaticas:** `.env`, `.env.*` (excepto `.env.example`, `.env.sample`, `.env.template`, `.env.dist`), `*.p12`, `*.pfx`, `*.pem`, `*.key`, `*.jks`, `*.kdbx`, `*.crt`, `id_rsa*`, `id_ed25519*`, `.npmrc`, `.netrc`, `secrets.*`, `credentials.*`, `config.json.backup*`, `*.sqlite*`, `*.db`, `*.dump`, carpetas `.auth/`, `certificates/`, `private_keys/`.
+- **Validacion de rutas y symlinks:** Toda ruta de usuario se resuelve con `fs.realpathSync` y debe quedar estrictamente contenida dentro del `realpath` de `--project`. El recorrido recursivo de directorios omite enlaces simbolicos.
+- **Redaccion de secretos:** `redactSecrets()` sustituye credenciales en URLs (`postgres://`, `https://`, etc.), cabeceras `Authorization: Bearer/Basic`, tokens prefijados (`sk_live_`, `sk_test_`, `sk-`, `ghp_`, `AIza`, `AKIA`, `xox*`), JWTs, claves privadas PEM y asignaciones `*SECRET*`/`*API_KEY*`/`*PASSWORD*`/`*DATABASE_URL*`.
+- **Configuracion declarativa (`aidev.config.json`):** Esquema cerrado por lista blanca. Rechaza con codigo `2` cualquier clave ejecutable (`command`, `commands`, `exec`, `script`, `scripts`, `shell`, `hook`, `hooks`, `run`).
