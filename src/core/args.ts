@@ -137,7 +137,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     limit: typeof flags["limit"] === "string" ? parsePositiveInt(flags["limit"], "limit", 1, 1000) : undefined,
     maxBytes:
       typeof flags["max-bytes"] === "string"
-        ? parsePositiveInt(flags["max-bytes"], "max-bytes", 256, 5_000_000)
+        ? parsePositiveInt(flags["max-bytes"], "max-bytes", 256, 20_000_000)
         : undefined,
     project: typeof flags["project"] === "string" ? flags["project"] : undefined,
     config: typeof flags["config"] === "string" ? flags["config"] : undefined,

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { after, describe, it } from "node:test";
 import { runCli } from "../src/cli.ts";
 import { EXIT_CODE } from "../src/core/types.ts";
@@ -186,5 +187,103 @@ describe("reports summary: Vitest, Playwright, JSONL streaming, retries, and inc
     assert.equal(payload.data.totals.passed, 140 * 3);
     assert.equal(payload.data.totals.failed, 10);
     assert.equal(payload.data.failures.length, 3);
+  });
+
+  it("H3 & H13 regression: redacts JSONL reason/suite, bounds huge untrusted fields, strips ANSI, and ignores non-report JSON in --dir", async () => {
+    const h13Dir = path.join(tempDir, "h13-suite");
+    const fakeReasonPass = "FAKE_JSONL_REASON_DBPASS_999";
+    const fakeSuiteToken = "sk_live_FAKE_SUITE_TOKEN_9876543210";
+    const fakeTitleBearer = "OpaqueTitleBearer1234567890";
+    const hugePad = "A".repeat(1200);
+
+    // Non-report JSON files that must NOT be flagged as incomplete reports during --dir scan
+    writeTextFile(h13Dir, "package.json", JSON.stringify({ name: "demo", version: "1.0.0" }));
+    writeTextFile(h13Dir, "tsconfig.json", JSON.stringify({ compilerOptions: { strict: true } }));
+    writeTextFile(h13Dir, "metadata.json", JSON.stringify({ env: "local", note: "not a test report" }));
+
+    // JSONL with secrets in suite & reason, ANSI escapes, and huge strings + null values
+    writeTextFile(
+      h13Dir,
+      "run.jsonl",
+      [
+        JSON.stringify({
+          suite: `\x1b[33msuite-${fakeSuiteToken}-${hugePad}\x1b[0m`,
+          status: "no_ejecutada",
+          reason: `DB fail postgresql://admin:${fakeReasonPass}@db.invalid:5432/erp ${hugePad}`,
+        }),
+        JSON.stringify({ suite: null, status: "passed", passed: 2, failed: 0, durationMs: null }),
+      ].join("\n") + "\n",
+    );
+
+    // Vitest report with huge title/suite/file + ANSI + secret crossing truncation boundary
+    writeTextFile(
+      h13Dir,
+      "vitest.json",
+      JSON.stringify({
+        numTotalTests: 1,
+        numPassedTests: 0,
+        numFailedTests: 1,
+        testResults: [
+          {
+            name: `tests/unit/${"dir/".repeat(80)}calc.test.ts`,
+            status: "failed",
+            assertionResults: [
+              {
+                fullName: `\x1b[31m${"B".repeat(250)} bearer ${fakeTitleBearer} título español ñ\x1b[0m`,
+                status: "failed",
+                failureMessages: [`Error ${"C".repeat(235)} bearer ${fakeTitleBearer} fin`],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    for (const flags of [[], ["--json"], ["--compact"], ["--json", "--compact"]]) {
+      const res = await runCli(["reports", "summary", "--project", tempDir, "--dir", "h13-suite", ...flags]);
+      assert.equal(res.exitCode, EXIT_CODE.OK);
+      assert.equal(res.stdout.includes(fakeReasonPass), false, `JSONL reason secret leaked in ${flags.join(" ")}`);
+      assert.equal(res.stdout.includes(fakeSuiteToken), false, `JSONL suite secret leaked in ${flags.join(" ")}`);
+      assert.equal(res.stdout.includes(fakeTitleBearer), false, `Vitest title/msg bearer leaked in ${flags.join(" ")}`);
+      assert.equal(res.stdout.includes("\x1b["), false, `ANSI escaped in ${flags.join(" ")}`);
+      assert.equal(res.stderr.includes(fakeReasonPass), false);
+    }
+
+    const full = await runCli(["reports", "summary", "--project", tempDir, "--dir", "h13-suite", "--json"]);
+    const env = JSON.parse(full.stdout) as {
+      data: {
+        reportsAnalyzed: number;
+        ignoredNonReportsCount: number;
+        failures: Array<{ suite: string; title: string; file?: string; message: string }>;
+        incompleteReports: Array<{ source: string; reason: string }>;
+      };
+    };
+    assert.equal(env.data.reportsAnalyzed, 2);
+    assert.equal(env.data.ignoredNonReportsCount, 3);
+    assert.equal(
+      env.data.incompleteReports.some((i) => i.source.endsWith("package.json") || i.source.endsWith("metadata.json")),
+      false,
+      "Non-report JSON files in --dir must not be flagged as incomplete reports",
+    );
+    assert.ok((env.data.failures[0]?.title.length ?? 999) <= 170, "Failure title should be bounded");
+    assert.ok((env.data.failures[0]?.suite.length ?? 999) <= 130, "Failure suite should be bounded");
+    assert.ok((env.data.failures[0]?.file?.length ?? 999) <= 210, "Failure file should be bounded");
+    assert.ok((env.data.incompleteReports[0]?.reason.length ?? 999) <= 210, "Incomplete reason should be bounded");
+
+    // Explicit --file on a non-report JSON MUST still warn/report as unrecognized_report_format
+    const explicitNonReport = await runCli([
+      "reports",
+      "summary",
+      "--project",
+      tempDir,
+      "--file",
+      "h13-suite/metadata.json",
+      "--json",
+    ]);
+    assert.equal(explicitNonReport.exitCode, EXIT_CODE.OK);
+    const expEnv = JSON.parse(explicitNonReport.stdout) as {
+      data: { incompleteReports: Array<{ reason: string }> };
+    };
+    assert.ok(expEnv.data.incompleteReports.some((i) => i.reason === "unrecognized_report_format"));
   });
 });

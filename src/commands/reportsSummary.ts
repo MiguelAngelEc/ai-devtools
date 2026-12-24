@@ -4,7 +4,7 @@ import { getStringArrayFlag, getStringFlag } from "../core/args.ts";
 import { loadProjectConfig } from "../core/config.ts";
 import { readFileBounded, streamFileLines, walkProjectFiles } from "../core/fs.ts";
 import { estimateApproxTokens } from "../core/output.ts";
-import { normalizePosixPath, redactSecrets, resolveSafeProjectPath } from "../core/security.ts";
+import { normalizePosixPath, resolveSafeProjectPath, sanitizeExternalText } from "../core/security.ts";
 import {
   EXIT_CODE,
   RuntimeCommandError,
@@ -45,6 +45,7 @@ export interface ReportSourceSummary {
 
 export interface ReportsSummaryData {
   reportsAnalyzed: number;
+  ignoredNonReportsCount: number;
   totals: {
     passed: number;
     failed: number;
@@ -60,8 +61,39 @@ export interface ReportsSummaryData {
   failures: FailureDetail[];
   failuresTruncated: boolean;
   incompleteReports: IncompleteReportIssue[];
+  incompleteTruncated: boolean;
   redactionsCount: number;
   tokenEstimate: TokenEstimate;
+}
+
+export const REPORT_FIELD_LIMITS = {
+  suite: 120,
+  title: 160,
+  file: 200,
+  message: 240,
+  incompleteReason: 200,
+  maxIncompleteIssues: 50,
+} as const;
+
+const KNOWN_NON_REPORT_JSON_PATTERNS: RegExp[] = [
+  /^package(-lock)?\.json$/i,
+  /^tsconfig(\..+)?\.json$/i,
+  /^jsconfig\.json$/i,
+  /^(.*\.)?aidev\.config\.json$/i,
+  /^skills-lock\.json$/i,
+  /^components\.json$/i,
+  /^\.?eslintrc\.json$/i,
+  /^(vercel|railway|railpack|manifest)\.json$/i,
+];
+
+function isKnownNonReportJson(relPath: string): boolean {
+  const base = path.posix.basename(normalizePosixPath(relPath));
+  return KNOWN_NON_REPORT_JSON_PATTERNS.some((re) => re.test(base));
+}
+
+function sanitizeField(raw: string, maxChars: number): { text: string; redactions: number } {
+  const res = sanitizeExternalText(raw, { maxChars, singleLine: true });
+  return { text: res.text, redactions: res.redactionsCount };
 }
 
 export const REPORTS_SUMMARY_HELP = `Uso: aidev reports summary [opciones]
@@ -80,20 +112,21 @@ Opciones:
   --help, -h         Muestra esta ayuda
 `;
 
-function sanitizeMessage(raw: string): { text: string; redactions: number } {
-  const noAnsi = raw.replace(/\x1B\[[0-9;]*m/g, "").replace(/\r?\n+/g, " | ").trim();
-  const capped = noAnsi.length > 240 ? `${noAnsi.slice(0, 237)}...` : noAnsi;
-  const red = redactSecrets(capped);
-  return { text: red.text, redactions: red.redactionsCount };
-}
-
 function parseVitestJson(
   relSource: string,
   parsed: Record<string, unknown>,
-): { summary: ReportSourceSummary; failures: FailureDetail[]; incomplete: IncompleteReportIssue[]; redactions: number } {
+  maxFailures: number,
+): {
+  summary: ReportSourceSummary;
+  failures: FailureDetail[];
+  totalFailuresFound: number;
+  incomplete: IncompleteReportIssue[];
+  redactions: number;
+} {
   const testResults = Array.isArray(parsed["testResults"]) ? parsed["testResults"] : null;
   const incomplete: IncompleteReportIssue[] = [];
   const failures: FailureDetail[] = [];
+  let totalFailuresFound = 0;
   let redactions = 0;
 
   let passed = typeof parsed["numPassedTests"] === "number" ? parsed["numPassedTests"] : 0;
@@ -118,25 +151,34 @@ function parseVitestJson(
         continue;
       }
       const suiteObj = suiteItem as Record<string, unknown>;
-      const suiteName = typeof suiteObj["name"] === "string" ? suiteObj["name"] : relSource;
+      const rawSuiteName = typeof suiteObj["name"] === "string" ? suiteObj["name"] : relSource;
       const startTime = typeof suiteObj["startTime"] === "number" ? suiteObj["startTime"] : 0;
       const endTime = typeof suiteObj["endTime"] === "number" ? suiteObj["endTime"] : 0;
       if (endTime > startTime) {
         durationMs += endTime - startTime;
       }
       if (suiteObj["status"] === "failed" && (!Array.isArray(suiteObj["assertionResults"]) || suiteObj["assertionResults"].length === 0)) {
+        totalFailuresFound += 1;
         const msgRaw = typeof suiteObj["message"] === "string" ? suiteObj["message"] : "Suite fallo antes de ejecutar casos.";
-        const san = sanitizeMessage(msgRaw);
-        redactions += san.redactions;
-        failures.push({
-          source: relSource,
-          framework: "vitest",
-          suite: suiteName,
-          title: "(suite error)",
-          file: suiteName,
-          message: san.text,
-        });
-        incomplete.push({ source: relSource, reason: `suite_failed_without_assertions:${suiteName}` });
+        const safeSuite = sanitizeField(rawSuiteName, REPORT_FIELD_LIMITS.suite);
+        const safeFile = sanitizeField(rawSuiteName, REPORT_FIELD_LIMITS.file);
+        const safeMsg = sanitizeField(msgRaw, REPORT_FIELD_LIMITS.message);
+        redactions += safeSuite.redactions + safeFile.redactions + safeMsg.redactions;
+        if (failures.length < maxFailures) {
+          failures.push({
+            source: relSource,
+            framework: "vitest",
+            suite: safeSuite.text,
+            title: "(suite error)",
+            file: safeFile.text,
+            message: safeMsg.text,
+          });
+        }
+        const safeInc = sanitizeField(`suite_failed_without_assertions:${rawSuiteName}`, REPORT_FIELD_LIMITS.incompleteReason);
+        redactions += safeInc.redactions;
+        if (incomplete.length < REPORT_FIELD_LIMITS.maxIncompleteIssues) {
+          incomplete.push({ source: relSource, reason: safeInc.text });
+        }
       }
 
       const assertions = Array.isArray(suiteObj["assertionResults"]) ? suiteObj["assertionResults"] : [];
@@ -158,21 +200,28 @@ function parseVitestJson(
           calcPassed += 1;
         } else if (status === "failed") {
           calcFailed += 1;
-          const failMsgs = Array.isArray(ao["failureMessages"]) ? ao["failureMessages"].map(String).join(" | ") : "Fallo sin mensaje";
-          const san = sanitizeMessage(failMsgs);
-          redactions += san.redactions;
-          const loc = typeof ao["location"] === "object" && ao["location"] !== null ? (ao["location"] as Record<string, unknown>) : null;
-          failures.push({
-            source: relSource,
-            framework: "vitest",
-            suite: suiteName,
-            title: typeof ao["fullName"] === "string" ? ao["fullName"] : String(ao["title"] ?? "unnamed"),
-            file: suiteName,
-            line: typeof loc?.["line"] === "number" ? loc["line"] : undefined,
-            attempts: invocations,
-            retries,
-            message: san.text,
-          });
+          totalFailuresFound += 1;
+          if (failures.length < maxFailures) {
+            const failMsgs = Array.isArray(ao["failureMessages"]) ? ao["failureMessages"].map(String).join(" | ") : "Fallo sin mensaje";
+            const rawTitle = typeof ao["fullName"] === "string" ? ao["fullName"] : String(ao["title"] ?? "unnamed");
+            const safeSuite = sanitizeField(rawSuiteName, REPORT_FIELD_LIMITS.suite);
+            const safeTitle = sanitizeField(rawTitle, REPORT_FIELD_LIMITS.title);
+            const safeFile = sanitizeField(rawSuiteName, REPORT_FIELD_LIMITS.file);
+            const safeMsg = sanitizeField(failMsgs, REPORT_FIELD_LIMITS.message);
+            redactions += safeSuite.redactions + safeTitle.redactions + safeFile.redactions + safeMsg.redactions;
+            const loc = typeof ao["location"] === "object" && ao["location"] !== null ? (ao["location"] as Record<string, unknown>) : null;
+            failures.push({
+              source: relSource,
+              framework: "vitest",
+              suite: safeSuite.text,
+              title: safeTitle.text,
+              file: safeFile.text,
+              line: typeof loc?.["line"] === "number" ? loc["line"] : undefined,
+              attempts: invocations,
+              retries,
+              message: safeMsg.text,
+            });
+          }
         } else if (status === "pending" || status === "skipped" || status === "todo") {
           calcSkipped += 1;
         } else {
@@ -215,6 +264,7 @@ function parseVitestJson(
       incomplete: incomplete.length > 0,
     },
     failures,
+    totalFailuresFound,
     incomplete,
     redactions,
   };
@@ -223,9 +273,17 @@ function parseVitestJson(
 function parsePlaywrightJson(
   relSource: string,
   parsed: Record<string, unknown>,
-): { summary: ReportSourceSummary; failures: FailureDetail[]; incomplete: IncompleteReportIssue[]; redactions: number } {
+  maxFailures: number,
+): {
+  summary: ReportSourceSummary;
+  failures: FailureDetail[];
+  totalFailuresFound: number;
+  incomplete: IncompleteReportIssue[];
+  redactions: number;
+} {
   const incomplete: IncompleteReportIssue[] = [];
   const failures: FailureDetail[] = [];
+  let totalFailuresFound = 0;
   let redactions = 0;
 
   let passed = 0;
@@ -298,19 +356,25 @@ function parsePlaywrightJson(
           skipped += 1;
         } else if (testStatus === "unexpected") {
           failed += 1;
-          const san = sanitizeMessage(lastErrorMsg || "Playwright test fallo sin mensaje.");
-          redactions += san.redactions;
-          failures.push({
-            source: relSource,
-            framework: "playwright",
-            suite: title || specFile || relSource,
-            title: specTitle,
-            file: specFile,
-            line: specLine,
-            attempts,
-            retries,
-            message: san.text,
-          });
+          totalFailuresFound += 1;
+          if (failures.length < maxFailures) {
+            const safeSuite = sanitizeField(title || specFile || relSource, REPORT_FIELD_LIMITS.suite);
+            const safeTitle = sanitizeField(specTitle, REPORT_FIELD_LIMITS.title);
+            const safeFile = specFile ? sanitizeField(specFile, REPORT_FIELD_LIMITS.file) : null;
+            const safeMsg = sanitizeField(lastErrorMsg || "Playwright test fallo sin mensaje.", REPORT_FIELD_LIMITS.message);
+            redactions += safeSuite.redactions + safeTitle.redactions + (safeFile?.redactions ?? 0) + safeMsg.redactions;
+            failures.push({
+              source: relSource,
+              framework: "playwright",
+              suite: safeSuite.text,
+              title: safeTitle.text,
+              file: safeFile?.text,
+              line: specLine,
+              attempts,
+              retries,
+              message: safeMsg.text,
+            });
+          }
         } else if (attempts === 0 || sawInterrupted) {
           notRun += 1;
         } else {
@@ -321,26 +385,34 @@ function parsePlaywrightJson(
             skipped += 1;
           } else if (lastStatus === "failed" || lastStatus === "timedOut") {
             failed += 1;
-            const san = sanitizeMessage(lastErrorMsg || `Estado final: ${String(lastStatus)}`);
-            redactions += san.redactions;
-            failures.push({
-              source: relSource,
-              framework: "playwright",
-              suite: title || specFile || relSource,
-              title: specTitle,
-              file: specFile,
-              line: specLine,
-              attempts,
-              retries,
-              message: san.text,
-            });
+            totalFailuresFound += 1;
+            if (failures.length < maxFailures) {
+              const safeSuite = sanitizeField(title || specFile || relSource, REPORT_FIELD_LIMITS.suite);
+              const safeTitle = sanitizeField(specTitle, REPORT_FIELD_LIMITS.title);
+              const safeFile = specFile ? sanitizeField(specFile, REPORT_FIELD_LIMITS.file) : null;
+              const safeMsg = sanitizeField(lastErrorMsg || `Estado final: ${String(lastStatus)}`, REPORT_FIELD_LIMITS.message);
+              redactions += safeSuite.redactions + safeTitle.redactions + (safeFile?.redactions ?? 0) + safeMsg.redactions;
+              failures.push({
+                source: relSource,
+                framework: "playwright",
+                suite: safeSuite.text,
+                title: safeTitle.text,
+                file: safeFile?.text,
+                line: specLine,
+                attempts,
+                retries,
+                message: safeMsg.text,
+              });
+            }
           } else {
             notRun += 1;
           }
         }
 
-        if (sawInterrupted) {
-          incomplete.push({ source: relSource, reason: `interrupted_or_timed_out:${specTitle}` });
+        if (sawInterrupted && incomplete.length < REPORT_FIELD_LIMITS.maxIncompleteIssues) {
+          const safeInc = sanitizeField(`interrupted_or_timed_out:${specTitle}`, REPORT_FIELD_LIMITS.incompleteReason);
+          redactions += safeInc.redactions;
+          incomplete.push({ source: relSource, reason: safeInc.text });
         }
       }
     }
@@ -372,12 +444,18 @@ function parsePlaywrightJson(
 
   const topErrors = Array.isArray(parsed["errors"]) ? parsed["errors"] : [];
   if (topErrors.length > 0) {
-    incomplete.push({ source: relSource, reason: `global_playwright_errors:${topErrors.length}` });
+    if (incomplete.length < REPORT_FIELD_LIMITS.maxIncompleteIssues) {
+      incomplete.push({ source: relSource, reason: `global_playwright_errors:${topErrors.length}` });
+    }
     for (const te of topErrors) {
+      totalFailuresFound += 1;
+      if (failures.length >= maxFailures) {
+        continue;
+      }
       const msg = typeof te === "object" && te !== null && typeof (te as Record<string, unknown>)["message"] === "string"
         ? String((te as Record<string, unknown>)["message"])
         : String(te);
-      const san = sanitizeMessage(msg);
+      const san = sanitizeField(msg, REPORT_FIELD_LIMITS.message);
       redactions += san.redactions;
       failures.push({
         source: relSource,
@@ -403,6 +481,7 @@ function parsePlaywrightJson(
       incomplete: incomplete.length > 0,
     },
     failures,
+    totalFailuresFound,
     incomplete,
     redactions,
   };
@@ -412,7 +491,14 @@ async function parseJsonlReport(
   projectRoot: string,
   relSource: string,
   maxBytes: number,
-): Promise<{ summary: ReportSourceSummary; failures: FailureDetail[]; incomplete: IncompleteReportIssue[]; redactions: number }> {
+  maxFailures: number,
+): Promise<{
+  summary: ReportSourceSummary;
+  failures: FailureDetail[];
+  totalFailuresFound: number;
+  incomplete: IncompleteReportIssue[];
+  redactions: number;
+}> {
   let passed = 0;
   let failed = 0;
   let skipped = 0;
@@ -420,6 +506,7 @@ async function parseJsonlReport(
   let durationMs = 0;
   let retriedTests = 0;
   let malformedLines = 0;
+  let totalFailuresFound = 0;
   let redactions = 0;
   const failures: FailureDetail[] = [];
   const incomplete: IncompleteReportIssue[] = [];
@@ -442,12 +529,12 @@ async function parseJsonlReport(
       return;
     }
 
-    const suite = typeof rec["suite"] === "string" ? rec["suite"] : `line:${lineNum}`;
+    const rawSuite = typeof rec["suite"] === "string" && rec["suite"].trim().length > 0 ? rec["suite"] : `line:${lineNum}`;
     const status = typeof rec["status"] === "string" ? rec["status"].toLowerCase() : "";
 
-    if (typeof rec["durationMs"] === "number") {
+    if (typeof rec["durationMs"] === "number" && Number.isFinite(rec["durationMs"])) {
       durationMs += rec["durationMs"];
-    } else if (typeof rec["durationSec"] === "number") {
+    } else if (typeof rec["durationSec"] === "number" && Number.isFinite(rec["durationSec"])) {
       durationMs += rec["durationSec"] * 1000;
     }
 
@@ -457,10 +544,18 @@ async function parseJsonlReport(
 
     if (status === "no_ejecutada" || status === "not_run" || status === "aborted" || status === "timeout") {
       notRun += 1;
-      incomplete.push({
-        source: relSource,
-        reason: `suite_${status}:${suite}${typeof rec["reason"] === "string" ? ` (${rec["reason"]})` : ""}`,
-      });
+      if (incomplete.length < REPORT_FIELD_LIMITS.maxIncompleteIssues) {
+        // H3 & H13: sanitize BOTH suite and reason before truncating so secrets/ANSI never leak.
+        const safeSuite = sanitizeField(rawSuite, REPORT_FIELD_LIMITS.suite);
+        const rawReason = typeof rec["reason"] === "string" ? rec["reason"] : "";
+        const combined = rawReason ? `suite_${status}:${safeSuite.text} (${rawReason})` : `suite_${status}:${safeSuite.text}`;
+        const safeCombined = sanitizeField(combined, REPORT_FIELD_LIMITS.incompleteReason);
+        redactions += safeSuite.redactions + safeCombined.redactions;
+        incomplete.push({
+          source: relSource,
+          reason: safeCombined.text,
+        });
+      }
       return;
     }
 
@@ -477,18 +572,27 @@ async function parseJsonlReport(
       failed += f;
       skipped += s;
       if (f > 0 || status === "failed" || status === "fail") {
-        const msgRaw = typeof rec["error"] === "string" ? rec["error"] : typeof rec["reason"] === "string" ? rec["reason"] : `${f} prueba(s) fallida(s) en ${suite}`;
-        const san = sanitizeMessage(msgRaw);
-        redactions += san.redactions;
-        failures.push({
-          source: relSource,
-          framework: "jsonl",
-          suite,
-          title: suite,
-          attempts: typeof rec["attempts"] === "number" ? rec["attempts"] : undefined,
-          retries: typeof rec["retries"] === "number" ? rec["retries"] : undefined,
-          message: san.text,
-        });
+        totalFailuresFound += 1;
+        if (failures.length < maxFailures) {
+          const safeSuite = sanitizeField(rawSuite, REPORT_FIELD_LIMITS.suite);
+          const msgRaw =
+            typeof rec["error"] === "string"
+              ? rec["error"]
+              : typeof rec["reason"] === "string"
+                ? rec["reason"]
+                : `${f} prueba(s) fallida(s) en ${safeSuite.text}`;
+          const safeMsg = sanitizeField(msgRaw, REPORT_FIELD_LIMITS.message);
+          redactions += safeSuite.redactions + safeMsg.redactions;
+          failures.push({
+            source: relSource,
+            framework: "jsonl",
+            suite: safeSuite.text,
+            title: safeSuite.text,
+            attempts: typeof rec["attempts"] === "number" ? rec["attempts"] : undefined,
+            retries: typeof rec["retries"] === "number" ? rec["retries"] : undefined,
+            message: safeMsg.text,
+          });
+        }
       }
     } else if (status === "passed" || status === "ok" || status === "pass") {
       passed += 1;
@@ -496,16 +600,25 @@ async function parseJsonlReport(
       skipped += 1;
     } else if (status === "failed" || status === "fail" || status === "error") {
       failed += 1;
-      const msgRaw = typeof rec["error"] === "string" ? rec["error"] : typeof rec["reason"] === "string" ? rec["reason"] : `Suite ${suite} fallo`;
-      const san = sanitizeMessage(msgRaw);
-      redactions += san.redactions;
-      failures.push({
-        source: relSource,
-        framework: "jsonl",
-        suite,
-        title: suite,
-        message: san.text,
-      });
+      totalFailuresFound += 1;
+      if (failures.length < maxFailures) {
+        const safeSuite = sanitizeField(rawSuite, REPORT_FIELD_LIMITS.suite);
+        const msgRaw =
+          typeof rec["error"] === "string"
+            ? rec["error"]
+            : typeof rec["reason"] === "string"
+              ? rec["reason"]
+              : `Suite ${safeSuite.text} fallo`;
+        const safeMsg = sanitizeField(msgRaw, REPORT_FIELD_LIMITS.message);
+        redactions += safeSuite.redactions + safeMsg.redactions;
+        failures.push({
+          source: relSource,
+          framework: "jsonl",
+          suite: safeSuite.text,
+          title: safeSuite.text,
+          message: safeMsg.text,
+        });
+      }
     } else {
       notRun += 1;
     }
@@ -535,9 +648,15 @@ async function parseJsonlReport(
       incomplete: incomplete.length > 0,
     },
     failures,
+    totalFailuresFound,
     incomplete,
     redactions,
   };
+}
+
+interface DiscoveredReports {
+  files: string[];
+  explicitSet: Set<string>;
 }
 
 function discoverCandidateReportFiles(
@@ -546,13 +665,16 @@ function discoverCandidateReportFiles(
   explicitDir: string | undefined,
   configPaths: string[],
   excludedDirs: string[],
-): string[] {
+): DiscoveredReports {
   const found = new Set<string>();
+  const explicitSet = new Set<string>();
   const exts = new Set([".json", ".jsonl"]);
 
   for (const f of explicitFiles) {
     const safe = resolveSafeProjectPath(projectRoot, f, { mustExist: true });
-    found.add(normalizePosixPath(path.relative(projectRoot, safe)));
+    const rel = normalizePosixPath(path.relative(projectRoot, safe));
+    found.add(rel);
+    explicitSet.add(rel);
   }
 
   if (explicitDir) {
@@ -571,7 +693,8 @@ function discoverCandidateReportFiles(
       const safe = resolveSafeProjectPath(projectRoot, candidate, { mustExist: true });
       const stat = fs.statSync(safe);
       if (stat.isFile()) {
-        found.add(normalizePosixPath(path.relative(projectRoot, safe)));
+        const rel = normalizePosixPath(path.relative(projectRoot, safe));
+        found.add(rel);
       } else if (stat.isDirectory()) {
         const walked = walkProjectFiles(projectRoot, candidate, excludedDirs, { maxFiles: 50, extensions: exts });
         for (const rel of walked.files) {
@@ -581,7 +704,7 @@ function discoverCandidateReportFiles(
     }
   }
 
-  return [...found].sort();
+  return { files: [...found].sort(), explicitSet };
 }
 
 export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResult<ReportsSummaryData>> {
@@ -597,7 +720,7 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
     ...loaded.config.reports.jsonlPaths,
   ];
 
-  const reportFiles = discoverCandidateReportFiles(
+  const discovered = discoverCandidateReportFiles(
     loaded.projectRoot,
     explicitFiles,
     explicitDir,
@@ -605,7 +728,7 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
     loaded.config.excludedDirs,
   );
 
-  if (reportFiles.length === 0) {
+  if (discovered.files.length === 0) {
     throw new RuntimeCommandError(
       "No se encontraron reportes de Vitest, Playwright o JSONL. Pasa --file <ruta> o --dir <carpeta>, o configura 'reports' en aidev.config.json.",
     );
@@ -613,23 +736,36 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
 
   const sources: ReportSourceSummary[] = [];
   const allFailures: FailureDetail[] = [];
-  const incompleteReports: IncompleteReportIssue[] = [];
+  const allIncomplete: IncompleteReportIssue[] = [];
+  let totalFailuresFound = 0;
+  let ignoredNonReportsCount = 0;
   let redactionsCount = 0;
 
-  for (const relSource of reportFiles) {
+  for (const relSource of discovered.files) {
+    const isExplicit = discovered.explicitSet.has(relSource);
     const ext = path.extname(relSource).toLowerCase();
+
+    // H13: Skip known non-report config/manifest JSON files during directory discovery.
+    if (!isExplicit && ext === ".json" && isKnownNonReportJson(relSource)) {
+      ignoredNonReportsCount += 1;
+      continue;
+    }
+
+    const remainingFailureBudget = Math.max(0, limit - allFailures.length);
+
     if (ext === ".jsonl") {
-      const res = await parseJsonlReport(loaded.projectRoot, relSource, maxReportBytes);
+      const res = await parseJsonlReport(loaded.projectRoot, relSource, maxReportBytes, remainingFailureBudget);
       sources.push(res.summary);
       allFailures.push(...res.failures);
-      incompleteReports.push(...res.incomplete);
+      totalFailuresFound += res.totalFailuresFound;
+      allIncomplete.push(...res.incomplete);
       redactionsCount += res.redactions;
       continue;
     }
 
     const read = readFileBounded(loaded.projectRoot, relSource, maxReportBytes);
     if (read.isBinary) {
-      incompleteReports.push({ source: relSource, reason: "binary_file" });
+      allIncomplete.push({ source: relSource, reason: "binary_file" });
       continue;
     }
     if (read.totalBytes === 0) {
@@ -645,7 +781,7 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
         retriedTests: 0,
         incomplete: true,
       });
-      incompleteReports.push({ source: relSource, reason: "empty_file" });
+      allIncomplete.push({ source: relSource, reason: "empty_file" });
       continue;
     }
     if (read.truncated) {
@@ -661,7 +797,7 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
         retriedTests: 0,
         incomplete: true,
       });
-      incompleteReports.push({ source: relSource, reason: `report_exceeds_max_bytes:${read.totalBytes}>${maxReportBytes}` });
+      allIncomplete.push({ source: relSource, reason: `report_exceeds_max_bytes:${read.totalBytes}>${maxReportBytes}` });
       continue;
     }
 
@@ -681,32 +817,38 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
         retriedTests: 0,
         incomplete: true,
       });
-      incompleteReports.push({ source: relSource, reason: "truncated_or_invalid_json" });
+      allIncomplete.push({ source: relSource, reason: "truncated_or_invalid_json" });
       continue;
     }
 
     if (typeof parsedObj !== "object" || parsedObj === null || Array.isArray(parsedObj)) {
-      incompleteReports.push({ source: relSource, reason: "unexpected_json_root" });
+      if (isExplicit) {
+        allIncomplete.push({ source: relSource, reason: "unexpected_json_root" });
+      } else {
+        ignoredNonReportsCount += 1;
+      }
       continue;
     }
 
     const obj = parsedObj as Record<string, unknown>;
     const looksVitest = "testResults" in obj || "numTotalTests" in obj || "numPassedTests" in obj;
-    const looksPlaywright = "suites" in obj || ("stats" in obj && typeof obj["stats"] === "object");
+    const looksPlaywright = "suites" in obj || ("stats" in obj && typeof obj["stats"] === "object" && obj["stats"] !== null);
 
     if (looksVitest) {
-      const res = parseVitestJson(relSource, obj);
+      const res = parseVitestJson(relSource, obj, remainingFailureBudget);
       sources.push(res.summary);
       allFailures.push(...res.failures);
-      incompleteReports.push(...res.incomplete);
+      totalFailuresFound += res.totalFailuresFound;
+      allIncomplete.push(...res.incomplete);
       redactionsCount += res.redactions;
     } else if (looksPlaywright) {
-      const res = parsePlaywrightJson(relSource, obj);
+      const res = parsePlaywrightJson(relSource, obj, remainingFailureBudget);
       sources.push(res.summary);
       allFailures.push(...res.failures);
-      incompleteReports.push(...res.incomplete);
+      totalFailuresFound += res.totalFailuresFound;
+      allIncomplete.push(...res.incomplete);
       redactionsCount += res.redactions;
-    } else {
+    } else if (isExplicit) {
       sources.push({
         source: relSource,
         framework: "unknown",
@@ -719,8 +861,16 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
         retriedTests: 0,
         incomplete: true,
       });
-      incompleteReports.push({ source: relSource, reason: "unrecognized_report_format" });
+      allIncomplete.push({ source: relSource, reason: "unrecognized_report_format" });
+    } else {
+      ignoredNonReportsCount += 1;
     }
+  }
+
+  if (sources.length === 0 && allIncomplete.length === 0) {
+    throw new RuntimeCommandError(
+      `No se encontraron reportes reconocibles de Vitest, Playwright o JSONL (${ignoredNonReportsCount} archivo(s) JSON ajenos omitidos).`,
+    );
   }
 
   const totals = sources.reduce(
@@ -737,27 +887,34 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
   );
 
   const failures = allFailures.slice(0, limit);
-  const failuresTruncated = allFailures.length > limit;
+  const failuresTruncated = totalFailuresFound > failures.length;
+  const incompleteReports = allIncomplete.slice(0, REPORT_FIELD_LIMITS.maxIncompleteIssues);
+  const incompleteTruncated = allIncomplete.length > incompleteReports.length;
   const warnings: string[] = [];
 
   if (incompleteReports.length > 0) {
-    warnings.push(`Se detectaron ${incompleteReports.length} incidencia(s) de reportes incompletos.`);
+    warnings.push(`Se detectaron ${allIncomplete.length} incidencia(s) de reportes incompletos.`);
   }
   if (redactionsCount > 0) {
-    warnings.push(`Se redactaron ${redactionsCount} posible(s) secreto(s) en mensajes de fallo.`);
+    warnings.push(`Se redactaron ${redactionsCount} posible(s) secreto(s) en campos de reportes.`);
   }
 
-  const approxPayloadBytes = Buffer.byteLength(JSON.stringify({ totals, sources, failures, incompleteReports }), "utf8");
+  const approxPayloadBytes = Buffer.byteLength(
+    JSON.stringify({ totals, sources, failures, incompleteReports }),
+    "utf8",
+  );
 
   const data: ReportsSummaryData = {
     reportsAnalyzed: sources.length,
+    ignoredNonReportsCount,
     totals,
-    hasFailures: totals.failed > 0 || allFailures.length > 0,
+    hasFailures: totals.failed > 0 || totalFailuresFound > 0,
     hasIncompleteReports: incompleteReports.length > 0,
     sources,
     failures,
     failuresTruncated,
     incompleteReports,
+    incompleteTruncated,
     redactionsCount,
     tokenEstimate: estimateApproxTokens(approxPayloadBytes),
   };
@@ -768,10 +925,11 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
     exitCode: EXIT_CODE.OK,
     projectRoot: loaded.projectRoot,
     warnings,
-    truncated: failuresTruncated,
+    truncated: failuresTruncated || incompleteTruncated,
     data,
     formatCompactJson: () => ({
       reports: data.reportsAnalyzed,
+      ...(data.ignoredNonReportsCount > 0 ? { ignoredNonReports: data.ignoredNonReportsCount } : {}),
       totals: data.totals,
       hasFailures: data.hasFailures,
       incomplete: data.incompleteReports,
