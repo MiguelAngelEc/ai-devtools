@@ -1,6 +1,13 @@
 import { classifyModule, loadProjectConfig } from "../core/config.ts";
-import { execFileSafe, normalizePosixPath } from "../core/security.ts";
+import {
+  execGitReadOnly,
+  parseGitStatusPorcelainV2Z,
+  resolveGitRepoRoot,
+  type ParsedPorcelainV2,
+} from "../core/git.ts";
 import { EXIT_CODE, RuntimeCommandError, type CommandResult, type ParsedArgs } from "../core/types.ts";
+
+export type { ParsedPorcelainV2 };
 
 export interface WorktreeInfo {
   path: string;
@@ -86,106 +93,22 @@ export function parseWorktreePorcelain(raw: string): WorktreeInfo[] {
   return result;
 }
 
-export interface ParsedPorcelainV2 {
-  branch: string;
-  detached: boolean;
-  upstream: string | null;
-  ahead: number;
-  behind: number;
-  staged: string[];
-  modified: string[];
-  untracked: string[];
-  conflicts: string[];
-}
-
-export function parseGitStatusPorcelainV2(raw: string): ParsedPorcelainV2 {
-  let branch = "(unknown)";
-  let detached = false;
-  let upstream: string | null = null;
-  let ahead = 0;
-  let behind = 0;
-  const staged: string[] = [];
-  const modified: string[] = [];
-  const untracked: string[] = [];
-  const conflicts: string[] = [];
-
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line) {
-      continue;
-    }
-    if (line.startsWith("# branch.head ")) {
-      const val = line.slice("# branch.head ".length).trim();
-      if (val === "(detached)") {
-        detached = true;
-        branch = "(detached)";
-      } else {
-        branch = val;
-      }
-    } else if (line.startsWith("# branch.upstream ")) {
-      upstream = line.slice("# branch.upstream ".length).trim();
-    } else if (line.startsWith("# branch.ab ")) {
-      const m = /\+(\d+)\s+-(\d+)/.exec(line);
-      if (m) {
-        ahead = Number.parseInt(m[1] ?? "0", 10);
-        behind = Number.parseInt(m[2] ?? "0", 10);
-      }
-    } else if (line.startsWith("1 ")) {
-      // 1 XY sub mH mI mW hH hI <path>
-      const parts = line.split(" ");
-      const xy = parts[1] ?? "..";
-      const filePath = normalizePosixPath(parts.slice(8).join(" "));
-      if (xy[0] && xy[0] !== ".") {
-        staged.push(filePath);
-      }
-      if (xy[1] && xy[1] !== ".") {
-        modified.push(filePath);
-      }
-    } else if (line.startsWith("2 ")) {
-      // 2 XY sub mH mI mW hH hI Xscore <path>\t<origPath>
-      const parts = line.split(" ");
-      const xy = parts[1] ?? "..";
-      const pathPart = parts.slice(9).join(" ");
-      const tabIdx = pathPart.indexOf("\t");
-      const filePath = normalizePosixPath(tabIdx >= 0 ? pathPart.slice(0, tabIdx) : pathPart);
-      if (xy[0] && xy[0] !== ".") {
-        staged.push(filePath);
-      }
-      if (xy[1] && xy[1] !== ".") {
-        modified.push(filePath);
-      }
-    } else if (line.startsWith("u ")) {
-      const parts = line.split(" ");
-      const filePath = normalizePosixPath(parts.slice(10).join(" "));
-      conflicts.push(filePath);
-    } else if (line.startsWith("? ")) {
-      untracked.push(normalizePosixPath(line.slice(2).trim()));
-    }
-  }
-
-  return { branch, detached, upstream, ahead, behind, staged, modified, untracked, conflicts };
-}
-
 export async function runGitSummary(parsed: ParsedArgs): Promise<CommandResult<GitSummaryData>> {
   const loaded = loadProjectConfig(parsed.global.project, parsed.global.config);
   const limit = parsed.global.limit ?? loaded.config.limits.maxItems;
-
-  const topRes = await execFileSafe("git", ["rev-parse", "--show-toplevel"], { cwd: loaded.projectRoot });
-  if (!topRes.ok) {
-    throw new RuntimeCommandError(`El directorio no es un repositorio Git valido: ${loaded.projectRoot}`);
-  }
-  const repoRoot = topRes.stdout.trim();
+  const repoRoot = await resolveGitRepoRoot(loaded.projectRoot);
 
   const [statusRes, logRes, wtRes] = await Promise.all([
-    execFileSafe("git", ["status", "--porcelain=v2", "--branch", "--untracked-files=all"], { cwd: repoRoot }),
-    execFileSafe("git", ["log", "-1", "--format=%h%x1f%ci%x1f%s"], { cwd: repoRoot }),
-    execFileSafe("git", ["worktree", "list", "--porcelain"], { cwd: repoRoot }),
+    execGitReadOnly(["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"], { cwd: repoRoot }),
+    execGitReadOnly(["log", "-1", "--format=%h%x1f%ci%x1f%s"], { cwd: repoRoot }),
+    execGitReadOnly(["worktree", "list", "--porcelain"], { cwd: repoRoot }),
   ]);
 
   if (!statusRes.ok) {
     throw new RuntimeCommandError(`Fallo al consultar git status: ${statusRes.stderr.trim()}`);
   }
 
-  const st = parseGitStatusPorcelainV2(statusRes.stdout);
+  const st = parseGitStatusPorcelainV2Z(statusRes.stdout);
   let commit: GitSummaryData["commit"] = null;
   if (logRes.ok && logRes.stdout.trim().length > 0) {
     const [shortSha, date, subject] = logRes.stdout.trim().split("\x1f");

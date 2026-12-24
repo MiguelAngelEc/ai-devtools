@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { runCli } from "../src/cli.ts";
+import { parseGitNumstatZ, parseGitStatusPorcelainV2Z } from "../src/core/git.ts";
 import { EXIT_CODE } from "../src/core/types.ts";
 import {
   createTempDir,
@@ -182,5 +183,218 @@ describe("git summary and git diff on synthetic temporary repositories", () => {
     const payload = JSON.parse(res.stdout) as { data: { counts: { conflicts: number }; conflicts: string[] } };
     assert.equal(payload.data.counts.conflicts, 1);
     assert.deepEqual(payload.data.conflicts, ["file.txt"]);
+  });
+
+  it("H1 regression: preserves .git/index untouched (no optional index refresh) and keeps staged/unstaged state", async () => {
+    const roDir = path.join(baseTemp, "readonly-repo");
+    fs.mkdirSync(roDir, { recursive: true });
+    initSyntheticRepo(roDir);
+    const trackedFile = writeTextFile(roDir, "src/clean.ts", "export const v = 1;\n");
+    writeTextFile(roDir, "src/staged.ts", "export const s = 1;\n");
+    gitIn(roDir, ["add", "."]);
+    gitIn(roDir, ["commit", "-m", "chore: base"]);
+
+    // Stage one change and leave another unstaged; also make trackedFile stat-dirty (mtime changed, same content)
+    // so Git without GIT_OPTIONAL_LOCKS=0 would refresh and rewrite .git/index.
+    writeTextFile(roDir, "src/staged.ts", "export const s = 2;\n");
+    gitIn(roDir, ["add", "src/staged.ts"]);
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(trackedFile, future, future);
+
+    const indexPath = path.join(roDir, ".git", "index");
+    const past = new Date(Date.now() - 15_000);
+    fs.utimesSync(indexPath, past, past);
+    const indexMtimeBefore = fs.statSync(indexPath).mtimeMs;
+    const indexBufBefore = fs.readFileSync(indexPath);
+
+    const sumRes = await runCli(["git", "summary", "--project", roDir, "--json", "--compact"]);
+    assert.equal(sumRes.exitCode, EXIT_CODE.OK);
+    const diffRes = await runCli(["git", "diff", "--project", roDir, "--mode", "all", "--json", "--compact"]);
+    assert.equal(diffRes.exitCode, EXIT_CODE.OK);
+
+    const indexMtimeAfter = fs.statSync(indexPath).mtimeMs;
+    const indexBufAfter = fs.readFileSync(indexPath);
+    assert.equal(indexMtimeAfter, indexMtimeBefore, ".git/index mtime changed during read-only git summary/diff (H1)");
+    assert.equal(Buffer.compare(indexBufAfter, indexBufBefore), 0, ".git/index bytes changed during read-only inspection (H1)");
+    assert.equal(fs.existsSync(path.join(roDir, ".git", "index.lock")), false);
+  });
+
+  it("H2 regression: preserves Unicode/tildes/ñ/spaces, deletions, renames, and blocks sensitive paths in both rename directions", async () => {
+    const uniDir = path.join(baseTemp, "unicode-rename-repo");
+    fs.mkdirSync(uniDir, { recursive: true });
+    initSyntheticRepo(uniDir);
+
+    writeTextFile(uniDir, "módulo crédito/anulación ñ.ts", "export const nota = 1;\n");
+    writeTextFile(uniDir, "carpeta espacio/archivo eliminado.ts", "export const borrar = true;\n");
+    writeTextFile(
+      uniDir,
+      "src/antiguo nombre.ts",
+      "export const linea1 = 1;\nexport const linea2 = 2;\nexport const linea3 = 3;\nexport const linea4 = 4;\n",
+    );
+    writeTextFile(uniDir, ".env.local", "SECRET_KEY=FAKE_RENAME_FROM_ENV_111\n");
+    writeTextFile(uniDir, "docs/borrador.txt", "TOKEN=FAKE_RENAME_TO_ENV_222\n");
+    gitIn(uniDir, ["add", "."]);
+    gitIn(uniDir, ["commit", "-m", "chore: unicode baseline"]);
+
+    // Unstaged Unicode edit + binary Unicode + untracked Unicode
+    writeTextFile(uniDir, "módulo crédito/anulación ñ.ts", "export const nota = 2;\n");
+    writeBinaryFile(uniDir, "módulo crédito/imagen ñ.png", [0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]);
+    writeTextFile(uniDir, "módulo crédito/nuevo sin seguimiento.ts", "export const nuevo = 1;\n");
+
+    // Staged: deletion, safe rename with edit, Unicode .env, rename FROM .env.local, rename TO .env.prod
+    gitIn(uniDir, ["rm", "carpeta espacio/archivo eliminado.ts"]);
+    gitIn(uniDir, ["mv", "src/antiguo nombre.ts", "módulo crédito/nuevo nombre ñ.ts"]);
+    writeTextFile(
+      uniDir,
+      "módulo crédito/nuevo nombre ñ.ts",
+      "export const linea1 = 1;\nexport const linea2 = 2;\nexport const linea3 = 3;\nexport const linea4 = 99;\n",
+    );
+    gitIn(uniDir, ["add", "módulo crédito/nuevo nombre ñ.ts"]);
+
+    writeTextFile(uniDir, "módulo crédito/.env", "DATABASE_URL=postgresql://u:FAKE_UNI_ENV_SECRET_999@h/db\n");
+    gitIn(uniDir, ["add", "-f", "módulo crédito/.env"]);
+
+    gitIn(uniDir, ["mv", ".env.local", "docs/renombrado.txt"]);
+    fs.mkdirSync(path.join(uniDir, "config"), { recursive: true });
+    gitIn(uniDir, ["mv", "docs/borrador.txt", "config/.env.prod"]);
+
+    const sumRes = await runCli(["git", "summary", "--project", uniDir, "--json"]);
+    assert.equal(sumRes.exitCode, EXIT_CODE.OK);
+    const sumData = JSON.parse(sumRes.stdout) as {
+      data: { modified: string[]; staged: string[]; untracked: string[]; modules: Record<string, number> };
+    };
+    assert.ok(sumData.data.modified.includes("módulo crédito/anulación ñ.ts"), `Missing decoded Unicode modified path: ${JSON.stringify(sumData.data.modified)}`);
+    assert.ok(sumData.data.staged.includes("módulo crédito/nuevo nombre ñ.ts"), `Missing decoded Unicode renamed path: ${JSON.stringify(sumData.data.staged)}`);
+    assert.ok(sumData.data.staged.includes("carpeta espacio/archivo eliminado.ts"), `Missing deleted path: ${JSON.stringify(sumData.data.staged)}`);
+    assert.ok(sumData.data.untracked.includes("módulo crédito/nuevo sin seguimiento.ts"), `Missing Unicode untracked path: ${JSON.stringify(sumData.data.untracked)}`);
+    assert.ok((sumData.data.modules["módulo crédito"] ?? 0) >= 3, `Expected clean Unicode module key: ${JSON.stringify(sumData.data.modules)}`);
+
+    const unstagedDiff = await runCli(["git", "diff", "--project", uniDir, "--json"]);
+    assert.equal(unstagedDiff.exitCode, EXIT_CODE.OK);
+    const unstagedData = JSON.parse(unstagedDiff.stdout) as {
+      data: { diff: string; totals: { filesIncluded: number }; omitted: Array<{ path: string; reason: string }> };
+    };
+    assert.equal(unstagedData.data.totals.filesIncluded, 1);
+    assert.ok(unstagedData.data.diff.includes("export const nota = 2;"), "Unstaged Unicode diff content should not be silently empty (H2)");
+    assert.ok(unstagedData.data.omitted.some((o) => o.path === "módulo crédito/imagen ñ.png" && o.reason === "binary"));
+
+    const stagedDiff = await runCli(["git", "diff", "--project", uniDir, "--mode", "staged", "--json"]);
+    assert.equal(stagedDiff.exitCode, EXIT_CODE.OK);
+    assert.equal(stagedDiff.stdout.includes("FAKE_UNI_ENV_SECRET_999"), false, "Unicode .env secret leaked!");
+    assert.equal(stagedDiff.stdout.includes("FAKE_RENAME_FROM_ENV_111"), false, "Rename FROM sensitive .env.local leaked!");
+    assert.equal(stagedDiff.stdout.includes("FAKE_RENAME_TO_ENV_222"), false, "Rename TO sensitive .env.prod leaked!");
+
+    const stagedData = JSON.parse(stagedDiff.stdout) as {
+      data: {
+        diff: string;
+        files: Array<{ path: string; previousPath?: string; included: boolean }>;
+        omitted: Array<{ path: string; reason: string }>;
+      };
+    };
+    assert.ok(stagedData.data.diff.includes("export const linea4 = 99;"), "Renamed file diff content should not be silently empty (H2)");
+    assert.ok(stagedData.data.diff.includes("export const borrar = true;"), "Deleted file diff content should be included");
+    assert.ok(
+      stagedData.data.files.some(
+        (f) => f.path === "módulo crédito/nuevo nombre ñ.ts" && f.previousPath === "src/antiguo nombre.ts" && f.included,
+      ),
+      "Renamed file metadata should preserve previousPath and path",
+    );
+    assert.ok(stagedData.data.omitted.some((o) => o.path === "módulo crédito/.env" && o.reason === "sensitive"));
+    assert.ok(stagedData.data.omitted.some((o) => o.path === "docs/renombrado.txt" && o.reason === "sensitive"));
+    assert.ok(stagedData.data.omitted.some((o) => o.path === "config/.env.prod" && o.reason === "sensitive"));
+  });
+
+  it("H9 regression: handles git diff --mode commit across 0 commits, 1 commit, 2+ commits, explicit SHA, and nonexistent ref", async () => {
+    const cDir = path.join(baseTemp, "commit-modes-repo");
+    fs.mkdirSync(cDir, { recursive: true });
+    initSyntheticRepo(cDir);
+
+    // 0 commits: default --mode commit should succeed cleanly with empty diff and warning
+    const zeroDefault = await runCli(["git", "diff", "--project", cDir, "--mode", "commit", "--json"]);
+    assert.equal(zeroDefault.exitCode, EXIT_CODE.OK, `0-commit default --mode commit failed: ${zeroDefault.stderr}`);
+    const zeroData = JSON.parse(zeroDefault.stdout) as { warnings: string[]; data: { totals: { filesChanged: number }; diff: string } };
+    assert.equal(zeroData.data.totals.filesChanged, 0);
+    assert.equal(zeroData.data.diff, "");
+    assert.ok(zeroData.warnings.length > 0);
+
+    // 0 commits with explicit --commit HEAD -> clear exit 1 error
+    const zeroExplicit = await runCli(["git", "diff", "--project", cDir, "--commit", "HEAD", "--json"]);
+    assert.equal(zeroExplicit.exitCode, EXIT_CODE.RUNTIME_ERROR);
+    assert.ok(zeroExplicit.stderr.includes("Referencia Git inexistente"));
+
+    // 1 commit (root commit) with regular file + sensitive .env
+    writeTextFile(cDir, "src/first.ts", "export const first = 1;\n");
+    writeTextFile(cDir, ".env", "SECRET=FAKE_ROOT_COMMIT_SECRET_777\n");
+    gitIn(cDir, ["add", "."]);
+    gitIn(cDir, ["commit", "-m", "feat: first commit"]);
+    const firstSha = gitIn(cDir, ["rev-parse", "--short", "HEAD"]).trim();
+
+    const oneDefault = await runCli(["git", "diff", "--project", cDir, "--mode", "commit", "--json"]);
+    assert.equal(oneDefault.exitCode, EXIT_CODE.OK, `1-commit --mode commit failed: ${oneDefault.stderr}`);
+    assert.equal(oneDefault.stdout.includes("FAKE_ROOT_COMMIT_SECRET_777"), false);
+    const oneData = JSON.parse(oneDefault.stdout) as { data: { diff: string; totals: { filesIncluded: number }; omitted: Array<{ path: string; reason: string }> } };
+    assert.equal(oneData.data.totals.filesIncluded, 1);
+    assert.ok(oneData.data.diff.includes("export const first = 1;"));
+    assert.ok(oneData.data.omitted.some((o) => o.path === ".env" && o.reason === "sensitive"));
+
+    // 2 commits
+    writeTextFile(cDir, "src/second.ts", "export const second = 2;\n");
+    gitIn(cDir, ["add", "src/second.ts"]);
+    gitIn(cDir, ["commit", "-m", "feat: second commit"]);
+
+    const twoDefault = await runCli(["git", "diff", "--project", cDir, "--mode", "commit", "--json"]);
+    assert.equal(twoDefault.exitCode, EXIT_CODE.OK);
+    const twoData = JSON.parse(twoDefault.stdout) as { data: { diff: string; totals: { filesIncluded: number } } };
+    assert.equal(twoData.data.totals.filesIncluded, 1);
+    assert.ok(twoData.data.diff.includes("export const second = 2;"));
+    assert.equal(twoData.data.diff.includes("export const first = 1;"), false);
+
+    // Explicit first commit SHA from a 2-commit repo
+    const explicitRoot = await runCli(["git", "diff", "--project", cDir, "--commit", firstSha, "--json"]);
+    assert.equal(explicitRoot.exitCode, EXIT_CODE.OK);
+    const rootData = JSON.parse(explicitRoot.stdout) as { data: { diff: string } };
+    assert.ok(rootData.data.diff.includes("export const first = 1;"));
+
+    // Nonexistent ref and nonexistent range
+    const badRef = await runCli(["git", "diff", "--project", cDir, "--commit", "no-existe-ref-xyz", "--json"]);
+    assert.equal(badRef.exitCode, EXIT_CODE.RUNTIME_ERROR);
+    assert.ok(badRef.stderr.includes("Referencia Git inexistente"));
+
+    const badRange = await runCli(["git", "diff", "--project", cDir, "--range", `${firstSha}..no-existe-ref-xyz`, "--json"]);
+    assert.equal(badRange.exitCode, EXIT_CODE.RUNTIME_ERROR);
+    assert.ok(badRange.stderr.includes("Referencia Git inexistente"));
+  });
+
+  it("H2 unit: parses NUL-delimited rename order differences between status -z (dest then orig) and numstat -z (orig then dest)", () => {
+    const statusRaw = [
+      "# branch.head main",
+      "2 R. N... 100644 100644 100644 aaa bbb R100 módulo crédito/nuevo ñ.ts",
+      "src/viejo nombre.ts",
+      "1 .M N... 100644 100644 100644 ccc ddd carpeta espacio/archivo con tildes áéíóú.ts",
+      "? carpeta espacio/sin seguimiento ñ.ts",
+      "",
+    ].join("\0");
+    const parsedStatus = parseGitStatusPorcelainV2Z(statusRaw);
+    assert.deepEqual(parsedStatus.staged, ["módulo crédito/nuevo ñ.ts"]);
+    assert.deepEqual(parsedStatus.modified, ["carpeta espacio/archivo con tildes áéíóú.ts"]);
+    assert.deepEqual(parsedStatus.untracked, ["carpeta espacio/sin seguimiento ñ.ts"]);
+
+    const numstatRaw = [
+      "3\t1\t",
+      "src/viejo nombre.ts",
+      "módulo crédito/nuevo ñ.ts",
+      "-\t-\tassets/logo ñ.png",
+      "5\t2\tcarpeta espacio/archivo con tildes áéíóú.ts",
+      "",
+    ].join("\0");
+    const parsedNumstat = parseGitNumstatZ(numstatRaw);
+    assert.equal(parsedNumstat.length, 3);
+    assert.equal(parsedNumstat[0]?.previousPath, "src/viejo nombre.ts");
+    assert.equal(parsedNumstat[0]?.path, "módulo crédito/nuevo ñ.ts");
+    assert.equal(parsedNumstat[0]?.insertions, 3);
+    assert.equal(parsedNumstat[0]?.deletions, 1);
+    assert.equal(parsedNumstat[1]?.binary, true);
+    assert.equal(parsedNumstat[1]?.path, "assets/logo ñ.png");
+    assert.equal(parsedNumstat[2]?.path, "carpeta espacio/archivo con tildes áéíóú.ts");
   });
 });

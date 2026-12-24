@@ -257,7 +257,13 @@ export interface ExecSafeResult {
 export async function execFileSafe(
   command: string,
   args: string[],
-  options: { cwd?: string; timeoutMs?: number; maxBuffer?: number; windowsVerbatimArguments?: boolean } = {},
+  options: {
+    cwd?: string;
+    timeoutMs?: number;
+    maxBuffer?: number;
+    windowsVerbatimArguments?: boolean;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<ExecSafeResult> {
   try {
     const { stdout, stderr } = await execFileAsync(command, args, {
@@ -266,6 +272,7 @@ export async function execFileSafe(
       maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
       windowsHide: true,
       windowsVerbatimArguments: options.windowsVerbatimArguments,
+      env: options.env,
       encoding: "utf8",
     });
     return {

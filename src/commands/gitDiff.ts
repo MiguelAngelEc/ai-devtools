@@ -3,9 +3,15 @@ import path from "node:path";
 import { getBoolFlag, getStringArrayFlag, getStringFlag } from "../core/args.ts";
 import { classifyModule, loadProjectConfig } from "../core/config.ts";
 import { readFileBounded } from "../core/fs.ts";
+import {
+  execGitReadOnly,
+  inspectCommitRef,
+  parseGitNumstatZ,
+  parseNulPathList,
+  resolveGitRepoRoot,
+} from "../core/git.ts";
 import { estimateApproxTokens, truncateUtf8 } from "../core/output.ts";
 import {
-  execFileSafe,
   isBinaryPath,
   isPathInExcludedDir,
   isSensitivePath,
@@ -33,6 +39,7 @@ export interface ModuleDiffStat {
 
 export interface DiffFileStat {
   path: string;
+  previousPath?: string;
   module: string;
   insertions: number;
   deletions: number;
@@ -104,48 +111,118 @@ function validateGitRef(ref: string, flagName: string): string {
   return trimmed;
 }
 
-function parseNumstat(raw: string): Array<{ path: string; insertions: number; deletions: number; binary: boolean }> {
-  const rows: Array<{ path: string; insertions: number; deletions: number; binary: boolean }> = [];
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line.trim()) {
-      continue;
-    }
-    const parts = line.split("\t");
-    if (parts.length < 3) {
-      continue;
-    }
-    const insRaw = parts[0] ?? "0";
-    const delRaw = parts[1] ?? "0";
-    const filePath = normalizePosixPath(parts.slice(2).join("\t"));
-    const binary = insRaw === "-" || delRaw === "-";
-    rows.push({
-      path: filePath,
-      insertions: binary ? 0 : Number.parseInt(insRaw, 10) || 0,
-      deletions: binary ? 0 : Number.parseInt(delRaw, 10) || 0,
-      binary,
-    });
-  }
-  return rows;
-}
-
-function matchesSelection(filePath: string, selectedFilters: string[]): boolean {
+function matchesSelection(filePath: string, previousPath: string | undefined, selectedFilters: string[]): boolean {
   if (selectedFilters.length === 0) {
     return true;
   }
-  const norm = normalizePosixPath(filePath);
-  return selectedFilters.some((f) => {
-    const clean = normalizePosixPath(f).replace(/\/+$/, "");
-    return norm === clean || norm.startsWith(`${clean}/`);
+  const candidates = previousPath ? [filePath, previousPath] : [filePath];
+  return candidates.some((cand) => {
+    const norm = normalizePosixPath(cand);
+    return selectedFilters.some((f) => {
+      const clean = normalizePosixPath(f).replace(/\/+$/, "");
+      return norm === clean || norm.startsWith(`${clean}/`);
+    });
   });
+}
+
+function buildEmptyDiffResult(
+  repoRoot: string,
+  mode: DiffMode,
+  ref: string | null,
+  statOnly: boolean,
+  includeUntracked: boolean,
+  warnings: string[],
+): CommandResult<GitDiffData> {
+  const data: GitDiffData = {
+    mode,
+    ref,
+    statOnly,
+    includeUntracked,
+    totals: {
+      filesChanged: 0,
+      filesIncluded: 0,
+      filesOmitted: 0,
+      insertions: 0,
+      deletions: 0,
+    },
+    modules: [],
+    files: [],
+    omitted: [],
+    redactionsCount: 0,
+    diffBytes: 0,
+    omittedBytes: 0,
+    truncated: false,
+    tokenEstimate: estimateApproxTokens(0),
+    diff: "",
+  };
+  return buildDiffCommandResult(repoRoot, data, warnings);
+}
+
+function buildDiffCommandResult(
+  repoRoot: string,
+  data: GitDiffData,
+  warnings: string[],
+): CommandResult<GitDiffData> {
+  return {
+    command: "git diff",
+    ok: true,
+    exitCode: EXIT_CODE.OK,
+    projectRoot: repoRoot,
+    warnings,
+    truncated: data.truncated,
+    data,
+    formatCompactJson: () => ({
+      mode: data.mode,
+      ...(data.ref ? { ref: data.ref } : {}),
+      totals: data.totals,
+      modules: data.modules,
+      ...(data.omitted.length > 0 ? { omitted: data.omitted } : {}),
+      redactions: data.redactionsCount,
+      bytes: data.diffBytes,
+      omittedBytes: data.omittedBytes,
+      approxTokens: data.tokenEstimate.approxTokens,
+      tokenMethod: data.tokenEstimate.method,
+      ...(data.statOnly ? {} : { diff: data.diff }),
+    }),
+    formatHuman: (compact) => {
+      const modLine =
+        data.modules.map((m) => `${m.module}(${m.files}f +${m.insertions}/-${m.deletions})`).join(", ") || "none";
+      const header = [
+        `DIFF mode=${data.mode}${data.ref ? ` ref=${data.ref}` : ""} files=${data.totals.filesIncluded}/${data.totals.filesChanged} (+${data.totals.insertions}/-${data.totals.deletions}) bytes=${data.diffBytes} ~tok=${data.tokenEstimate.approxTokens} (${data.tokenEstimate.method})`,
+        `MODULES ${modLine}`,
+      ];
+      if (data.omitted.length > 0) {
+        const omittedCompact = data.omitted
+          .slice(0, 15)
+          .map((o) => `${o.path}[${o.reason}]`)
+          .join(", ");
+        const more = data.omitted.length > 15 ? ` ...+${data.omitted.length - 15}` : "";
+        header.push(`OMITTED (${data.omitted.length}): ${omittedCompact}${more}`);
+      }
+      if (data.redactionsCount > 0) {
+        header.push(`REDACTIONS ${data.redactionsCount}`);
+      }
+      if (data.truncated && data.omittedBytes > 0) {
+        header.push(`TRUNCATED omittedBytes=${data.omittedBytes}`);
+      }
+      if (data.statOnly || !data.diff) {
+        if (!compact && data.files.length > 0) {
+          header.push("FILES:");
+          for (const f of data.files) {
+            const renameTag = f.previousPath ? ` (desde ${f.previousPath})` : "";
+            header.push(`  - ${f.path}${renameTag} (+${f.insertions}/-${f.deletions})${f.included ? "" : " [omitted]"}`);
+          }
+        }
+        return header.join("\n");
+      }
+      return `${header.join("\n")}\n---\n${data.diff}`;
+    },
+  };
 }
 
 export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitDiffData>> {
   const loaded = loadProjectConfig(parsed.global.project, parsed.global.config);
-  const topRes = await execFileSafe("git", ["rev-parse", "--show-toplevel"], { cwd: loaded.projectRoot });
-  if (!topRes.ok) {
-    throw new RuntimeCommandError(`El directorio no es un repositorio Git valido: ${loaded.projectRoot}`);
-  }
-  const repoRoot = topRes.stdout.trim();
+  const repoRoot = await resolveGitRepoRoot(loaded.projectRoot);
 
   const commitRef = getStringFlag(parsed, "commit");
   const rangeRef = getStringFlag(parsed, "range");
@@ -172,28 +249,62 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
   }
 
   let refLabel: string | null = null;
-  let baseDiffArgs: string[] = [];
+  let diffCmd: "diff-files" | "diff-index" | "diff-tree" | "diff";
+  let fixedOpts: string[] = [];
+  let diffRefs: string[] = [];
 
   if (mode === "staged") {
-    baseDiffArgs = ["diff", "--cached"];
-  } else if (mode === "unstaged") {
-    baseDiffArgs = ["diff"];
-  } else if (mode === "all") {
-    // Check if HEAD exists; if unborn branch, fall back to cached.
-    const headCheck = await execFileSafe("git", ["rev-parse", "--verify", "HEAD"], { cwd: repoRoot });
-    baseDiffArgs = headCheck.ok ? ["diff", "HEAD"] : ["diff", "--cached"];
-  } else {
-    if (rangeRef) {
-      const safeRange = validateGitRef(rangeRef, "range");
-      refLabel = safeRange;
-      baseDiffArgs = ["diff", safeRange];
-    } else if (commitRef) {
-      const safeCommit = validateGitRef(commitRef, "commit");
-      refLabel = safeCommit;
-      baseDiffArgs = ["diff", `${safeCommit}^`, safeCommit];
+    const headInfo = await inspectCommitRef(repoRoot, "HEAD");
+    if (headInfo.exists) {
+      diffCmd = "diff-index";
+      fixedOpts = ["--cached", "--no-ext-diff", "-M"];
+      diffRefs = ["HEAD"];
     } else {
-      refLabel = "HEAD";
-      baseDiffArgs = ["diff", "HEAD~1", "HEAD"];
+      diffCmd = "diff";
+      fixedOpts = ["--cached", "--no-ext-diff", "-M"];
+    }
+  } else if (mode === "unstaged") {
+    // Plumbing `diff-files` never refreshes or locks .git/index (unlike porcelain `git diff`).
+    diffCmd = "diff-files";
+    fixedOpts = ["--no-ext-diff", "-M"];
+  } else if (mode === "all") {
+    const headInfo = await inspectCommitRef(repoRoot, "HEAD");
+    if (headInfo.exists) {
+      // Plumbing `diff-index HEAD` compares HEAD to working tree without rewriting .git/index.
+      diffCmd = "diff-index";
+      fixedOpts = ["--no-ext-diff", "-M"];
+      diffRefs = ["HEAD"];
+    } else {
+      diffCmd = "diff";
+      fixedOpts = ["--cached", "--no-ext-diff", "-M"];
+    }
+  } else if (rangeRef) {
+    const safeRange = validateGitRef(rangeRef, "range");
+    refLabel = safeRange;
+    diffCmd = "diff";
+    fixedOpts = ["--no-ext-diff", "-M"];
+    diffRefs = [safeRange];
+  } else {
+    const targetRef = commitRef ? validateGitRef(commitRef, "commit") : "HEAD";
+    const info = await inspectCommitRef(repoRoot, targetRef);
+
+    if (!info.exists) {
+      if (!commitRef) {
+        return buildEmptyDiffResult(repoRoot, mode, null, statOnly, includeUntracked, [
+          "El repositorio no tiene commits todavia; no hay diff de commits que mostrar.",
+        ]);
+      }
+      throw new RuntimeCommandError(`Referencia Git inexistente o invalida: '${targetRef}'.`);
+    }
+
+    refLabel = targetRef;
+    diffCmd = "diff-tree";
+    if (info.isRoot || !info.parentSha) {
+      fixedOpts = ["--no-commit-id", "-r", "--root", "--no-ext-diff", "-M"];
+      diffRefs = [info.sha!];
+    } else {
+      fixedOpts = ["--no-commit-id", "-r", "--no-ext-diff", "-M"];
+      diffRefs = [info.parentSha, info.sha!];
     }
   }
 
@@ -204,61 +315,74 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
       ? Math.min(loaded.config.limits.maxDiffBytes, 12_288)
       : loaded.config.limits.maxDiffBytes);
 
-  let numstatRes = await execFileSafe("git", [...baseDiffArgs, "--numstat"], { cwd: repoRoot });
-  // Handle root commit when inspecting a single commit without parent.
-  if (!numstatRes.ok && mode === "commit" && commitRef && !rangeRef) {
-    const safeCommit = validateGitRef(commitRef, "commit");
-    baseDiffArgs = ["diff-tree", "--no-commit-id", "-r", "--root", safeCommit];
-    numstatRes = await execFileSafe("git", [...baseDiffArgs, "--numstat"], { cwd: repoRoot });
-  }
+  const numstatRes = await execGitReadOnly([diffCmd, ...fixedOpts, "--numstat", "-z", ...diffRefs], { cwd: repoRoot });
   if (!numstatRes.ok) {
-    throw new RuntimeCommandError(`Fallo al ejecutar git diff: ${numstatRes.stderr.trim()}`);
+    const errText = numstatRes.stderr.trim();
+    if (rangeRef && /unknown revision|bad revision|ambiguous argument/i.test(errText)) {
+      throw new RuntimeCommandError(`Referencia Git inexistente o invalida: '${rangeRef}'.`);
+    }
+    throw new RuntimeCommandError(`Fallo al ejecutar git diff: ${errText}`);
   }
 
-  const rawTrackedRows = parseNumstat(numstatRes.stdout).filter((r) => matchesSelection(r.path, selectedFilters));
+  const rawTrackedRows = parseGitNumstatZ(numstatRes.stdout).filter((r) =>
+    matchesSelection(r.path, r.previousPath, selectedFilters),
+  );
 
   const omitted: OmittedItem[] = [];
   const files: DiffFileStat[] = [];
-  const allowedTrackedPaths: string[] = [];
+  const allowedPathspecs = new Set<string>();
+  let allowedTrackedFilesCount = 0;
   const warnings: string[] = [];
 
   for (const row of rawTrackedRows) {
     const mod = classifyModule(row.path, loaded.config.moduleGroups);
-    if (isSensitivePath(row.path)) {
+    const prev = row.previousPath;
+
+    // For renames, validate BOTH source and destination paths before allowing any diff content.
+    if (isSensitivePath(row.path) || (prev !== undefined && isSensitivePath(prev))) {
       omitted.push({ path: row.path, reason: "sensitive" });
       files.push({ ...row, module: mod, included: false });
       continue;
     }
-    if (isPathInExcludedDir(row.path, loaded.config.excludedDirs)) {
+    if (
+      isPathInExcludedDir(row.path, loaded.config.excludedDirs) ||
+      (prev !== undefined && isPathInExcludedDir(prev, loaded.config.excludedDirs))
+    ) {
       omitted.push({ path: row.path, reason: "excluded_dir" });
       files.push({ ...row, module: mod, included: false });
       continue;
     }
-    if (row.binary || isBinaryPath(row.path)) {
+    if (row.binary || isBinaryPath(row.path) || (prev !== undefined && isBinaryPath(prev))) {
       omitted.push({ path: row.path, reason: "binary" });
       files.push({ ...row, module: mod, binary: true, included: false });
       continue;
     }
-    if (allowedTrackedPaths.length >= fileLimit) {
+    if (allowedTrackedFilesCount >= fileLimit) {
       omitted.push({ path: row.path, reason: "file_limit" });
       files.push({ ...row, module: mod, included: false });
       continue;
     }
-    allowedTrackedPaths.push(row.path);
+
+    allowedTrackedFilesCount += 1;
+    allowedPathspecs.add(row.path);
+    if (prev) {
+      // Passing both endpoints lets Git preserve rename detection cleanly without --no-renames.
+      allowedPathspecs.add(prev);
+    }
     files.push({ ...row, module: mod, included: !statOnly });
   }
 
-  // Handle untracked files safely (never auto-include content without --include-untracked).
   const untrackedSnippets: string[] = [];
   let redactionsCount = 0;
 
   if (mode === "unstaged" || mode === "all") {
-    const untrackedRes = await execFileSafe("git", ["ls-files", "--others", "--exclude-standard"], { cwd: repoRoot });
+    const untrackedRes = await execGitReadOnly(["ls-files", "--others", "--exclude-standard", "-z"], {
+      cwd: repoRoot,
+    });
     if (untrackedRes.ok) {
-      const untrackedPaths = untrackedRes.stdout
-        .split(/\r?\n/)
-        .map((p) => normalizePosixPath(p.trim()))
-        .filter((p) => p.length > 0 && matchesSelection(p, selectedFilters));
+      const untrackedPaths = parseNulPathList(untrackedRes.stdout).filter((p) =>
+        matchesSelection(p, undefined, selectedFilters),
+      );
 
       for (const relPath of untrackedPaths) {
         const mod = classifyModule(relPath, loaded.config.moduleGroups);
@@ -278,7 +402,7 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
           omitted.push({ path: relPath, reason: "untracked_not_included" });
           continue;
         }
-        if (allowedTrackedPaths.length + untrackedSnippets.length >= fileLimit) {
+        if (allowedTrackedFilesCount + untrackedSnippets.length >= fileLimit) {
           omitted.push({ path: relPath, reason: "file_limit" });
           continue;
         }
@@ -307,8 +431,12 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
           });
           if (!statOnly) {
             const addedBody = lines.map((l) => `+${l}`).join("\n");
-            const truncNote = bounded.truncated ? `\n+[archivo nuevo truncado en ${bounded.readBytes}/${bounded.totalBytes} bytes]` : "";
-            untrackedSnippets.push(`diff --git a/${relPath} b/${relPath}\nnew file\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${lines.length} @@\n${addedBody}${truncNote}`);
+            const truncNote = bounded.truncated
+              ? `\n+[archivo nuevo truncado en ${bounded.readBytes}/${bounded.totalBytes} bytes]`
+              : "";
+            untrackedSnippets.push(
+              `diff --git a/${relPath} b/${relPath}\nnew file\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${lines.length} @@\n${addedBody}${truncNote}`,
+            );
           }
         } catch {
           omitted.push({ path: relPath, reason: "unsafe_path_or_symlink" });
@@ -318,13 +446,11 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
   }
 
   let rawDiffCombined = "";
-  if (!statOnly && allowedTrackedPaths.length > 0) {
-    const patchArgs =
-      baseDiffArgs[0] === "diff-tree"
-        ? [...baseDiffArgs, "-p", "--no-color", "--", ...allowedTrackedPaths]
-        : [...baseDiffArgs, "--no-color", "--unified=3", "--", ...allowedTrackedPaths];
+  const pathspecList = [...allowedPathspecs];
+  if (!statOnly && pathspecList.length > 0) {
+    const patchArgs = [diffCmd, ...fixedOpts, "-p", "--no-color", "--unified=3", ...diffRefs, "--", ...pathspecList];
 
-    const patchRes = await execFileSafe("git", patchArgs, {
+    const patchRes = await execGitReadOnly(patchArgs, {
       cwd: repoRoot,
       maxBuffer: Math.max(4 * 1024 * 1024, maxDiffBytes * 4),
     });
@@ -358,7 +484,6 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
     warnings.push(`Se excluyeron ${sensitiveCount} archivo(s) sensible(s) del diff.`);
   }
 
-  // Module stats summary
   const moduleMap = new Map<string, ModuleDiffStat>();
   let totalInsertions = 0;
   let totalDeletions = 0;
@@ -407,58 +532,5 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
     diff: diffText,
   };
 
-  return {
-    command: "git diff",
-    ok: true,
-    exitCode: EXIT_CODE.OK,
-    projectRoot: repoRoot,
-    warnings,
-    truncated,
-    data,
-    formatCompactJson: () => ({
-      mode: data.mode,
-      ...(data.ref ? { ref: data.ref } : {}),
-      totals: data.totals,
-      modules: data.modules,
-      ...(data.omitted.length > 0 ? { omitted: data.omitted } : {}),
-      redactions: data.redactionsCount,
-      bytes: data.diffBytes,
-      omittedBytes: data.omittedBytes,
-      approxTokens: data.tokenEstimate.approxTokens,
-      tokenMethod: data.tokenEstimate.method,
-      ...(data.statOnly ? {} : { diff: data.diff }),
-    }),
-    formatHuman: (compact) => {
-      const modLine =
-        data.modules.map((m) => `${m.module}(${m.files}f +${m.insertions}/-${m.deletions})`).join(", ") || "none";
-      const header = [
-        `DIFF mode=${data.mode}${data.ref ? ` ref=${data.ref}` : ""} files=${data.totals.filesIncluded}/${data.totals.filesChanged} (+${data.totals.insertions}/-${data.totals.deletions}) bytes=${data.diffBytes} ~tok=${data.tokenEstimate.approxTokens} (${data.tokenEstimate.method})`,
-        `MODULES ${modLine}`,
-      ];
-      if (data.omitted.length > 0) {
-        const omittedCompact = data.omitted
-          .slice(0, 15)
-          .map((o) => `${o.path}[${o.reason}]`)
-          .join(", ");
-        const more = data.omitted.length > 15 ? ` ...+${data.omitted.length - 15}` : "";
-        header.push(`OMITTED (${data.omitted.length}): ${omittedCompact}${more}`);
-      }
-      if (data.redactionsCount > 0) {
-        header.push(`REDACTIONS ${data.redactionsCount}`);
-      }
-      if (data.truncated && data.omittedBytes > 0) {
-        header.push(`TRUNCATED omittedBytes=${data.omittedBytes}`);
-      }
-      if (data.statOnly || !data.diff) {
-        if (!compact && data.files.length > 0) {
-          header.push("FILES:");
-          for (const f of data.files) {
-            header.push(`  - ${f.path} (+${f.insertions}/-${f.deletions})${f.included ? "" : " [omitted]"}`);
-          }
-        }
-        return header.join("\n");
-      }
-      return `${header.join("\n")}\n---\n${data.diff}`;
-    },
-  };
+  return buildDiffCommandResult(repoRoot, data, warnings);
 }
