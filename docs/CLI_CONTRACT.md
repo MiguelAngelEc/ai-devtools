@@ -22,7 +22,7 @@ Version de esquema: `1.0` | Version CLI: `0.1.0`
 | `--json` | Booleano | Todos | Emite salida JSON estructurada en `stdout`. |
 | `--compact` | Booleano | Todos | Minimiza campos y formato. Combinado con `--json` produce JSON minificado de una linea con claves compactas. |
 | `--limit <n>` | Entero `[1..1000]` | `processes`, `git summary`, `git diff`, `reports summary` | Tope de registros, archivos o fallos devueltos. |
-| `--max-bytes <n>` | Entero `[256..5000000]` | `git diff`, `reports summary` y texto humano | Tope de bytes de lectura/emision. |
+| `--max-bytes <n>` | Entero `[256..20000000]` | `git diff`, `reports summary` y texto humano | Tope de bytes de lectura/emision. |
 | `--project <ruta>` | Ruta | Todos | Directorio raiz del proyecto objetivo (defecto: `process.cwd()`). Validado con `realpathSync`. |
 | `--config <ruta>` | Ruta | Todos | Ruta explicita a `aidev.config.json` dentro de `--project`. |
 
@@ -97,7 +97,13 @@ Una sola linea, sin indentacion ni metadatos redundantes:
 
 - **Exclusiones automaticas:** `.env`, `.env.*` (excepto `.env.example`, `.env.sample`, `.env.template`, `.env.dist`), `*.p12`, `*.pfx`, `*.pem`, `*.key`, `*.jks`, `*.kdbx`, `*.crt`, `id_rsa*`, `id_ed25519*`, `.npmrc`, `.netrc`, `secrets.*`, `credentials.*`, `config.json.backup*`, `*.sqlite*`, `*.db`, `*.dump`, carpetas `.auth/`, `certificates/`, `private_keys/`.
 - **Validacion de rutas y symlinks:** Toda ruta de usuario se resuelve con `fs.realpathSync` y debe quedar estrictamente contenida dentro del `realpath` de `--project`. El recorrido recursivo de directorios omite enlaces simbolicos.
-- **Redaccion de secretos:** `redactSecrets()` sustituye credenciales en URLs (`postgres://`, `https://`, etc.), cabeceras `Authorization: Bearer/Basic`, tokens prefijados (`sk_live_`, `sk_test_`, `sk-`, `ghp_`, `AIza`, `AKIA`, `xox*`), JWTs, claves privadas PEM y asignaciones `*SECRET*`/`*API_KEY*`/`*PASSWORD*`/`*DATABASE_URL*`.
+- **Redaccion y saneamiento centralizado (`sanitizeExternalText` + `redactSecrets`):**
+  - Se aplica de forma centralizada a campos externos no confiables (`commit.subject`, campos de reportes Vitest/Playwright/JSONL, advertencias y errores en `stderr`), ejecutando limpieza de escapes ANSI/caracteres de control y redaccion de secretos **antes** de truncar (evitando fugas parciales en bordes de corte).
+  - Cubre credenciales en URLs (`postgres://`, `https://`, etc.), `Authorization: Bearer/Basic`, `Bearer` sin distincion de mayusculas/minusculas, tokens prefijados (`sk_live_`, `sk_test_`, `sk-`, `ghp_`, `AIza`, `AKIA`, `xox*`), JWTs, claves privadas PEM y asignaciones `*SECRET*`/`*API_KEY*`/`*PASSWORD*`/`*DATABASE_URL*`.
+  - **Limitaciones conocidas:** la redaccion por expresiones regulares es una defensa por capas y **no garantiza la deteccion universal de cualquier secreto** (por ejemplo, claves arbitrarias sin prefijo ni etiqueta). Asimismo, el saneamiento de texto y limites de longitud **no constituyen proteccion absoluta contra prompt injection**: todo mensaje proveniente de commits o reportes debe seguir tratandose como dato externo no confiable.
+- **Limites y clasificacion de reportes externos (`reports summary`):**
+  - Topes de campo documentados: `suite <= 120`, `title <= 160`, `file <= 200`, `message <= 240`, `incompleteReason <= 200` caracteres, y maximo `50` incidencias en `incompleteReports` por corrida.
+  - En busquedas por directorio (`--dir` o rutas de directorio en `aidev.config.json`), archivos JSON ajenos (`package.json`, `tsconfig.json`, configuraciones u objetos JSON no reconocibles como Vitest/Playwright) se contabilizan en `ignoredNonReportsCount` sin reportarse como pruebas incompletas. Si se pasa un archivo explicito con `--file`, si se emite la advertencia `unrecognized_report_format`.
 - **Configuracion declarativa (`aidev.config.json`):** Esquema cerrado por lista blanca. Rechaza con codigo `2` cualquier clave ejecutable (`command`, `commands`, `exec`, `script`, `scripts`, `shell`, `hook`, `hooks`, `run`).
 
 ---
@@ -105,6 +111,7 @@ Una sola linea, sin indentacion ni metadatos redundantes:
 ## 7. Garantias de solo lectura y comportamiento del motor Git
 
 - **Aislamiento de indice y bloqueos opcionales:** Todas las consultas Git se centralizan en `src/core/git.ts` con `GIT_OPTIONAL_LOCKS=0` en el entorno del subproceso (sin modificar configuracion global ni el entorno padre). Para diffs contra el arbol de trabajo o el indice (`unstaged`, `staged`, `all`) se usan comandos *plumbing* (`git diff-files`, `git diff-index`) junto a `--no-ext-diff`, porque el comando *porcelain* `git diff` refresca `.git/index` incluso con `GIT_OPTIONAL_LOCKS=0`.
+- **Rutas literales (`--literal-pathspecs`):** Al generar patches sobre rutas exactas previamente seleccionadas (`git diff`), `execGitReadOnly` activa la opcion global `--literal-pathspecs` para evitar que rutas con corchetes (ej. `informe[12].txt`, `routes/[id]/page.ts`) se interpreten como patrones glob e incorporen archivos no autorizados.
 - **Limitaciones reales de la garantia de solo lectura:**
   - `aidev` nunca escribe archivos ni ejecuta `fetch`, `gc`, `add` ni herramientas externas de diff (`--no-ext-diff`).
   - No obstante, el sistema operativo actualiza metadatos de lectura (`atime` si el volumen lo tiene activo), y si el repositorio consultado tiene filtros `smudge`/`textconv` o `fsmonitor` configurados por el usuario en su `.gitconfig`/`.gitattributes`, Git podria ejecutar dichos filtros de lectura o consultar un daemon `fsmonitor` existente.
