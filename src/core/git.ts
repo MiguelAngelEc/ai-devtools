@@ -1,3 +1,4 @@
+import { LIMITS } from "./limits.ts";
 import { execFileSafe, type ExecSafeResult } from "./security.ts";
 import { RuntimeCommandError } from "./types.ts";
 
@@ -49,7 +50,7 @@ export async function execGitReadOnly(args: string[], options: GitExecOptions): 
   return execFileSafe("git", finalArgs, {
     cwd: options.cwd,
     timeoutMs: options.timeoutMs ?? 8000,
-    maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
+    maxBuffer: options.maxBuffer ?? LIMITS.subprocess.defaultMaxBufferBytes,
     env: {
       ...process.env,
       GIT_OPTIONAL_LOCKS: "0",

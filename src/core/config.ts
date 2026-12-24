@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { LIMITS } from "./limits.ts";
 import { resolveSafeProjectPath, resolveSafeProjectRoot } from "./security.ts";
 import {
   ConfigValidationError,
@@ -26,10 +27,10 @@ export const DEFAULT_CONFIG: AidevConfig = {
     "test-results",
   ],
   limits: {
-    maxItems: 30,
-    maxDiffBytes: 32_768,
-    maxFileBytes: 65_536,
-    maxReportBytes: 2_097_152,
+    maxItems: LIMITS.defaults.maxItems,
+    maxDiffBytes: LIMITS.defaults.maxDiffBytes,
+    maxFileBytes: LIMITS.defaults.maxFileBytes,
+    maxReportBytes: LIMITS.defaults.maxReportBytes,
   },
   reports: {
     vitestPaths: ["reports/vitest.json", "test-results/vitest.json", "vitest-report.json"],
@@ -147,16 +148,36 @@ export function validateConfigObject(raw: unknown, fallbackProjectName: string):
       }
     }
     if (rawLimits["maxItems"] !== undefined) {
-      limits.maxItems = assertSafeNumber(rawLimits["maxItems"], "limits.maxItems", 1, 1000);
+      limits.maxItems = assertSafeNumber(
+        rawLimits["maxItems"],
+        "limits.maxItems",
+        LIMITS.configRanges.maxItems.min,
+        LIMITS.configRanges.maxItems.max,
+      );
     }
     if (rawLimits["maxDiffBytes"] !== undefined) {
-      limits.maxDiffBytes = assertSafeNumber(rawLimits["maxDiffBytes"], "limits.maxDiffBytes", 512, 2_000_000);
+      limits.maxDiffBytes = assertSafeNumber(
+        rawLimits["maxDiffBytes"],
+        "limits.maxDiffBytes",
+        LIMITS.configRanges.maxDiffBytes.min,
+        LIMITS.configRanges.maxDiffBytes.max,
+      );
     }
     if (rawLimits["maxFileBytes"] !== undefined) {
-      limits.maxFileBytes = assertSafeNumber(rawLimits["maxFileBytes"], "limits.maxFileBytes", 512, 2_000_000);
+      limits.maxFileBytes = assertSafeNumber(
+        rawLimits["maxFileBytes"],
+        "limits.maxFileBytes",
+        LIMITS.configRanges.maxFileBytes.min,
+        LIMITS.configRanges.maxFileBytes.max,
+      );
     }
     if (rawLimits["maxReportBytes"] !== undefined) {
-      limits.maxReportBytes = assertSafeNumber(rawLimits["maxReportBytes"], "limits.maxReportBytes", 1024, 20_000_000);
+      limits.maxReportBytes = assertSafeNumber(
+        rawLimits["maxReportBytes"],
+        "limits.maxReportBytes",
+        LIMITS.configRanges.maxReportBytes.min,
+        LIMITS.configRanges.maxReportBytes.max,
+      );
     }
   }
 

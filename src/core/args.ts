@@ -1,3 +1,4 @@
+import { LIMITS } from "./limits.ts";
 import { CliUsageError, type GlobalOptions, type ParsedArgs } from "./types.ts";
 
 const BOOLEAN_FLAGS = new Set([
@@ -135,10 +136,18 @@ export function parseArgs(argv: string[]): ParsedArgs {
     help: Boolean(flags["help"]),
     json: Boolean(flags["json"]),
     compact: Boolean(flags["compact"]),
-    limit: typeof flags["limit"] === "string" ? parsePositiveInt(flags["limit"], "limit", 1, 1000) : undefined,
+    limit:
+      typeof flags["limit"] === "string"
+        ? parsePositiveInt(flags["limit"], "limit", LIMITS.cliRanges.limit.min, LIMITS.cliRanges.limit.max)
+        : undefined,
     maxBytes:
       typeof flags["max-bytes"] === "string"
-        ? parsePositiveInt(flags["max-bytes"], "max-bytes", 256, 20_000_000)
+        ? parsePositiveInt(
+            flags["max-bytes"],
+            "max-bytes",
+            LIMITS.cliRanges.maxBytesAbsolute.min,
+            LIMITS.cliRanges.maxBytesAbsolute.max,
+          )
         : undefined,
     project: typeof flags["project"] === "string" ? flags["project"] : undefined,
     config: typeof flags["config"] === "string" ? flags["config"] : undefined,

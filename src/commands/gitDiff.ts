@@ -10,6 +10,7 @@ import {
   parseNulPathList,
   resolveGitRepoRoot,
 } from "../core/git.ts";
+import { computeGitDiffSubprocessMaxBuffer, LIMITS, validateCommandMaxBytes } from "../core/limits.ts";
 import { estimateApproxTokens, truncateUtf8 } from "../core/output.ts";
 import {
   isBinaryPath,
@@ -309,10 +310,11 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
   }
 
   const fileLimit = parsed.global.limit ?? loaded.config.limits.maxItems;
+  const cliMaxDiffBytes = validateCommandMaxBytes("git diff", parsed.global.maxBytes);
   const maxDiffBytes =
-    parsed.global.maxBytes ??
+    cliMaxDiffBytes ??
     (parsed.global.compact
-      ? Math.min(loaded.config.limits.maxDiffBytes, 12_288)
+      ? Math.min(loaded.config.limits.maxDiffBytes, LIMITS.defaults.maxCompactDiffBytes)
       : loaded.config.limits.maxDiffBytes);
 
   const numstatRes = await execGitReadOnly([diffCmd, ...fixedOpts, "--numstat", "-z", ...diffRefs], { cwd: repoRoot });
@@ -450,12 +452,18 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
   if (!statOnly && pathspecList.length > 0) {
     const patchArgs = [diffCmd, ...fixedOpts, "-p", "--no-color", "--unified=3", ...diffRefs, "--", ...pathspecList];
 
+    const subprocessMaxBuffer = computeGitDiffSubprocessMaxBuffer(maxDiffBytes);
     const patchRes = await execGitReadOnly(patchArgs, {
       cwd: repoRoot,
-      maxBuffer: Math.max(4 * 1024 * 1024, maxDiffBytes * 4),
+      maxBuffer: subprocessMaxBuffer,
       literalPathspecs: true,
     });
     if (!patchRes.ok) {
+      if (patchRes.bufferExceeded) {
+        throw new RuntimeCommandError(
+          `El diff crudo de Git excedio el buffer maximo de captura del subproceso (${subprocessMaxBuffer} bytes). Reduce el alcance con --stat-only, --files o --path.`,
+        );
+      }
       throw new RuntimeCommandError(`Fallo al obtener el diff de los archivos seleccionados: ${patchRes.stderr.trim()}`);
     }
     const redactedPatch = redactSecrets(patchRes.stdout);

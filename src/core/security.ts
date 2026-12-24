@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { LIMITS } from "./limits.ts";
 import { SecurityGuardError } from "./types.ts";
 
 const SAFE_ENV_TEMPLATE_RE = /^\.env\.(example|sample|template|dist)$/i;
@@ -461,7 +462,7 @@ export async function execFileSafe(
   }
 
   const timeoutMs = options.timeoutMs ?? 8000;
-  const maxBuffer = options.maxBuffer ?? 8 * 1024 * 1024;
+  const maxBuffer = options.maxBuffer ?? LIMITS.subprocess.defaultMaxBufferBytes;
 
   return new Promise<ExecSafeResult>((resolve) => {
     const stdoutChunks: Buffer[] = [];

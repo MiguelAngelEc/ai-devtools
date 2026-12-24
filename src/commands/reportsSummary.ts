@@ -3,6 +3,7 @@ import path from "node:path";
 import { getStringArrayFlag, getStringFlag } from "../core/args.ts";
 import { loadProjectConfig } from "../core/config.ts";
 import { readFileBounded, streamFileLines, walkProjectFiles } from "../core/fs.ts";
+import { validateCommandMaxBytes } from "../core/limits.ts";
 import { estimateApproxTokens } from "../core/output.ts";
 import { normalizePosixPath, resolveSafeProjectPath, sanitizeExternalText } from "../core/security.ts";
 import {
@@ -712,7 +713,8 @@ export async function runReportsSummary(parsed: ParsedArgs): Promise<CommandResu
   const explicitFiles = getStringArrayFlag(parsed, "file");
   const explicitDir = getStringFlag(parsed, "dir");
   const limit = parsed.global.limit ?? loaded.config.limits.maxItems;
-  const maxReportBytes = parsed.global.maxBytes ?? loaded.config.limits.maxReportBytes;
+  const cliMaxReportBytes = validateCommandMaxBytes("reports summary", parsed.global.maxBytes);
+  const maxReportBytes = cliMaxReportBytes ?? loaded.config.limits.maxReportBytes;
 
   const defaultCandidates = [
     ...loaded.config.reports.vitestPaths,

@@ -1,3 +1,4 @@
+import { LIMITS } from "./limits.ts";
 import { sanitizeExternalText } from "./security.ts";
 import {
   AIDEV_VERSION,
@@ -18,15 +19,19 @@ export function estimateApproxTokens(textOrBytes: string | number): TokenEstimat
 }
 
 export function truncateUtf8(input: string, maxBytes: number): { text: string; truncated: boolean; omittedBytes: number } {
-  const totalBytes = Buffer.byteLength(input, "utf8");
+  const fullBuf = Buffer.from(input, "utf8");
+  const totalBytes = fullBuf.length;
   if (totalBytes <= maxBytes) {
     return { text: input, truncated: false, omittedBytes: 0 };
   }
-  const buf = Buffer.from(input, "utf8").subarray(0, maxBytes);
-  // Slice cleanly on UTF-8 boundary and line boundary when possible.
-  let text = buf.toString("utf8");
+  // Walk back to a valid UTF-8 codepoint boundary so multi-byte chars (ñ, ó, emojis) never produce U+FFFD or exceed maxBytes.
+  let end = Math.max(0, maxBytes);
+  while (end > 0 && ((fullBuf[end] ?? 0) & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  let text = fullBuf.subarray(0, end).toString("utf8");
   const lastNewline = text.lastIndexOf("\n");
-  if (lastNewline > maxBytes * 0.5) {
+  if (lastNewline > text.length * 0.5) {
     text = text.slice(0, lastNewline);
   }
   const keptBytes = Buffer.byteLength(text, "utf8");
@@ -81,8 +86,13 @@ export function renderCommandOutput<TData>(
   }
 
   let human = result.formatHuman(global.compact).trimEnd();
-  if (global.maxBytes && Buffer.byteLength(human, "utf8") > global.maxBytes) {
-    const cut = truncateUtf8(human, global.maxBytes);
+  // Never truncate JSON output; for human output cap presentation strictly within humanOutputMaxBytes.
+  const humanMaxBytes =
+    global.maxBytes !== undefined
+      ? Math.min(global.maxBytes, LIMITS.cliRanges.humanOutputMaxBytes.max)
+      : undefined;
+  if (humanMaxBytes && Buffer.byteLength(human, "utf8") > humanMaxBytes) {
+    const cut = truncateUtf8(human, humanMaxBytes);
     human = `${cut.text}\n...[truncado: ${cut.omittedBytes} bytes omitidos por --max-bytes]`;
   }
 

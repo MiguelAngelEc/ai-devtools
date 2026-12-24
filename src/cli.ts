@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { resolveCommand, ROOT_HELP } from "./commands/index.ts";
 import { getBoolFlag, parseArgs } from "./core/args.ts";
+import { validateCommandMaxBytes } from "./core/limits.ts";
 import { renderCommandOutput, renderErrorOutput } from "./core/output.ts";
 import { AIDEV_VERSION, AidevError, EXIT_CODE, type GlobalOptions } from "./core/types.ts";
 
@@ -13,7 +14,12 @@ export interface CliRunOutput {
 
 export async function runCli(argv: string[]): Promise<CliRunOutput> {
   const started = performance.now();
-  let globalOpts: GlobalOptions = { help: false, json: false, compact: false };
+  // Pre-detect --json/--compact so errors thrown during parseArgs still honor structured error output.
+  let globalOpts: GlobalOptions = {
+    help: false,
+    json: argv.includes("--json") || argv.includes("--json=true") || argv.includes("--json=1"),
+    compact: argv.includes("--compact") || argv.includes("--compact=true") || argv.includes("--compact=1"),
+  };
   let commandLabel = "aidev";
 
   try {
@@ -34,6 +40,8 @@ export async function runCli(argv: string[]): Promise<CliRunOutput> {
     if (parsed.global.help || !registration) {
       return { exitCode: EXIT_CODE.OK, stdout: helpText ?? ROOT_HELP, stderr: "" };
     }
+
+    validateCommandMaxBytes(registration.key, parsed.global.maxBytes);
 
     const result = await registration.run(parsed);
     const durationMs = Math.round(performance.now() - started);

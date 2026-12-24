@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { getBoolFlag } from "../core/args.ts";
 import { loadProjectConfig } from "../core/config.ts";
+import { LIMITS } from "../core/limits.ts";
 import { createPathResolver } from "../core/pathResolver.ts";
 import { execResolvedToolSafe, sanitizeExternalText } from "../core/security.ts";
 import { EXIT_CODE, type CommandResult, type ParsedArgs } from "../core/types.ts";
@@ -226,7 +227,7 @@ export async function probeDoctorTools(options: {
 
     const res = await execTool(resolved.path, spec.versionArgs, {
       timeoutMs: versionTimeoutMs,
-      maxBuffer: 256 * 1024,
+      maxBuffer: LIMITS.subprocess.doctorVersionMaxBufferBytes,
       env,
     });
 
