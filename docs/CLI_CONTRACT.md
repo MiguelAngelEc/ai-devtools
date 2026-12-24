@@ -99,3 +99,17 @@ Una sola linea, sin indentacion ni metadatos redundantes:
 - **Validacion de rutas y symlinks:** Toda ruta de usuario se resuelve con `fs.realpathSync` y debe quedar estrictamente contenida dentro del `realpath` de `--project`. El recorrido recursivo de directorios omite enlaces simbolicos.
 - **Redaccion de secretos:** `redactSecrets()` sustituye credenciales en URLs (`postgres://`, `https://`, etc.), cabeceras `Authorization: Bearer/Basic`, tokens prefijados (`sk_live_`, `sk_test_`, `sk-`, `ghp_`, `AIza`, `AKIA`, `xox*`), JWTs, claves privadas PEM y asignaciones `*SECRET*`/`*API_KEY*`/`*PASSWORD*`/`*DATABASE_URL*`.
 - **Configuracion declarativa (`aidev.config.json`):** Esquema cerrado por lista blanca. Rechaza con codigo `2` cualquier clave ejecutable (`command`, `commands`, `exec`, `script`, `scripts`, `shell`, `hook`, `hooks`, `run`).
+
+---
+
+## 7. Garantias de solo lectura y comportamiento del motor Git
+
+- **Aislamiento de indice y bloqueos opcionales:** Todas las consultas Git se centralizan en `src/core/git.ts` con `GIT_OPTIONAL_LOCKS=0` en el entorno del subproceso (sin modificar configuracion global ni el entorno padre). Para diffs contra el arbol de trabajo o el indice (`unstaged`, `staged`, `all`) se usan comandos *plumbing* (`git diff-files`, `git diff-index`) junto a `--no-ext-diff`, porque el comando *porcelain* `git diff` refresca `.git/index` incluso con `GIT_OPTIONAL_LOCKS=0`.
+- **Limitaciones reales de la garantia de solo lectura:**
+  - `aidev` nunca escribe archivos ni ejecuta `fetch`, `gc`, `add` ni herramientas externas de diff (`--no-ext-diff`).
+  - No obstante, el sistema operativo actualiza metadatos de lectura (`atime` si el volumen lo tiene activo), y si el repositorio consultado tiene filtros `smudge`/`textconv` o `fsmonitor` configurados por el usuario en su `.gitconfig`/`.gitattributes`, Git podria ejecutar dichos filtros de lectura o consultar un daemon `fsmonitor` existente.
+- **Rutas Unicode, espacios y renombres:** `git summary` usa `git status --porcelain=v2 --branch --untracked-files=all -z` y `git diff` usa `--numstat -z` y `git ls-files --others --exclude-standard -z`. Los registros delimitados por `NUL` preservan tildes, `ñ`, espacios y rutas anidadas sin depender de `core.quotePath`. En renombres, se validan tanto `previousPath` (origen) como `path` (destino) contra las reglas de archivos sensibles y exclusiones antes de emitir cualquier diff.
+- **Comportamiento de `git diff --mode commit`:**
+  - **0 commits (rama sin commit inicial):** sin `--commit`/`--range` devuelve codigo `0`, `filesChanged: 0`, `diff: ""` y advertencia explicita; con `--commit` explicito devuelve codigo `1` (`Referencia Git inexistente o invalida`).
+  - **1 commit (commit raiz):** usa `git diff-tree --no-commit-id -r --root --no-ext-diff -M` de forma nativa (sin hash de arbol vacio hardcodeado).
+  - **2+ commits o SHA explicito:** compara el padre y el commit mediante `git diff-tree`; si la referencia o rango no existe devuelve codigo `1` con mensaje claro.
