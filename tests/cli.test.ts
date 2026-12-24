@@ -63,4 +63,25 @@ describe("CLI universal contract: help, flags, exit codes, and stdout/stderr sep
     const parsedNormal = JSON.parse(normal.stdout) as { meta: { tokenEstimate: { method: string } } };
     assert.equal(parsedNormal.meta.tokenEstimate.method, "utf8_bytes_div_4_approx");
   });
+
+  it("H6 regression: redacts fake secrets from stderr errors across human, JSON, compact, and JSON compact modes", async () => {
+    const fakeSecret = "sk_live_FAKE_STDERR_SECRET_1234567890";
+    const fakeDbUrl = "postgresql://admin:FAKE_STDERR_DBPASS@db.invalid:5432/erp";
+    const modes: string[][] = [
+      ["memory", "--project", `C:/no-existe/${fakeSecret}`],
+      ["memory", "--project", `C:/no-existe/${fakeSecret}`, "--json"],
+      ["memory", "--project", `C:/no-existe/${fakeSecret}`, "--compact"],
+      ["memory", "--project", `C:/no-existe/${fakeSecret}`, "--json", "--compact"],
+      ["memory", "--config", fakeDbUrl, "--json"],
+    ];
+
+    for (const argv of modes) {
+      const res = await runCli(argv);
+      assert.notEqual(res.exitCode, EXIT_CODE.OK);
+      assert.equal(res.stdout, "", `Expected empty stdout on error for ${argv.join(" ")}`);
+      assert.equal(res.stderr.includes(fakeSecret), false, `Secret leaked in stderr for ${argv.join(" ")}`);
+      assert.equal(res.stderr.includes("FAKE_STDERR_DBPASS"), false, `DB password leaked in stderr for ${argv.join(" ")}`);
+      assert.ok(res.stderr.includes("[REDACTED"), `Expected redaction marker in stderr for ${argv.join(" ")}`);
+    }
+  });
 });

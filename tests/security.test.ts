@@ -6,6 +6,7 @@ import {
   isSensitivePath,
   redactSecrets,
   resolveSafeProjectPath,
+  sanitizeExternalText,
 } from "../src/core/security.ts";
 import { SecurityGuardError } from "../src/core/types.ts";
 import { createTempDir, removeTempDir, writeTextFile } from "./helpers/tempEnv.ts";
@@ -102,6 +103,43 @@ describe("security: secret redaction, sensitive paths, and symlink boundaries", 
 
     const safe = resolveSafeProjectPath(projectDir, "src/index.ts", { mustExist: true });
     assert.ok(safe.endsWith(path.join("src", "index.ts")));
+  });
+
+  it("H7 regression: redacts Bearer tokens regardless of casing without falsely redacting legitimate prose", () => {
+    const fakeTokens = [
+      "OpaqueLowerToken1234567890",
+      "OpaqueUpperToken1234567890",
+      "OpaqueMixedToken1234567890",
+    ];
+    const input = [
+      `header1: bearer ${fakeTokens[0]}`,
+      `header2: BEARER ${fakeTokens[1]}`,
+      `header3: BeArEr ${fakeTokens[2]}`,
+      "Nota técnica en español: autenticación básica y configuración de validación del SRI.",
+      "Basic authentication flow and bearer concept description.",
+    ].join("\n");
+
+    const { text, redactionsCount } = redactSecrets(input);
+    assert.ok(redactionsCount >= 3, `Expected >=3 Bearer redactions, got ${redactionsCount}`);
+    for (const tok of fakeTokens) {
+      assert.equal(text.includes(tok), false, `Case-variant Bearer token leaked: ${tok}`);
+    }
+    // Legitimate prose must be preserved untouched.
+    assert.ok(text.includes("autenticación básica y configuración de validación del SRI."));
+    assert.ok(text.includes("Basic authentication flow"));
+  });
+
+  it("sanitizeExternalText strips ANSI/control chars and redacts secrets BEFORE truncating", () => {
+    const secret = "sk_live_BOUNDARY_SECRET_1234567890";
+    const raw = `\x1b[31m${"X".repeat(45)} ${secret}\x00\x07\x1b[0m`;
+    const res = sanitizeExternalText(raw, { maxChars: 55, singleLine: true });
+
+    assert.equal(res.truncated, true);
+    assert.equal(res.redactionsCount, 1);
+    assert.equal(res.text.includes("BOUNDARY_SECRET"), false, "Secret crossing truncation boundary leaked!");
+    assert.equal(res.text.includes("\x1b["), false);
+    assert.equal(res.text.includes("\x00"), false);
+    assert.ok(res.text.length <= 55);
   });
 
   it("blocks symlinks escaping the project root when symlink creation is permitted", () => {

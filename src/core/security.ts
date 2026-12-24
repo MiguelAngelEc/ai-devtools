@@ -190,59 +190,119 @@ export interface RedactionResult {
   redactionsCount: number;
 }
 
-const REDACTION_RULES: Array<{ pattern: RegExp; replacement: string }> = [
+export interface SanitizeTextOptions {
+  maxChars?: number;
+  singleLine?: boolean;
+  redact?: boolean;
+}
+
+export interface SanitizeTextResult {
+  text: string;
+  redactionsCount: number;
+  truncated: boolean;
+}
+
+// Linear-time ANSI CSI/OSC and ASCII control character stripping (no nested quantifiers).
+const ANSI_CSI_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
+const ANSI_OSC_RE = /\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g;
+const CONTROL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+
+interface RedactionRule {
+  pattern: RegExp;
+  format: (match: string, ...groups: string[]) => string;
+}
+
+const REDACTION_RULES: RedactionRule[] = [
   {
     pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    replacement: "[REDACTED_PRIVATE_KEY]",
+    format: () => "[REDACTED_PRIVATE_KEY]",
   },
   {
     pattern: /\b(postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?):\/\/([^:\s/@"'`]+):([^@\s/"'`]+)@/gi,
-    replacement: "$1://[REDACTED_CREDENTIALS]@",
+    format: (_m, proto) => `${proto}://[REDACTED_CREDENTIALS]@`,
   },
   {
     pattern: /\b(Authorization\s*[:=]\s*(?:Bearer|Basic)\s+)[A-Za-z0-9._\-+/=]{8,}/gi,
-    replacement: "$1[REDACTED]",
+    format: (_m, prefix) => `${prefix}[REDACTED]`,
   },
   {
-    pattern: /\bBearer\s+[A-Za-z0-9._\-+/=]{12,}/g,
-    replacement: "Bearer [REDACTED]",
+    // H7: Case-insensitive Bearer token redaction (does not match generic prose like "Basic authentication").
+    pattern: /\b(Bearer)\s+[A-Za-z0-9._\-+/=]{12,}/gi,
+    format: (_m, scheme) => `${scheme} [REDACTED]`,
   },
   {
     pattern: /\b(sk_(?:live|test)_[A-Za-z0-9_-]{10,}|pk_(?:live|test)_[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
-    replacement: "[REDACTED_TOKEN]",
+    format: () => "[REDACTED_TOKEN]",
   },
   {
     pattern: /\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
-    replacement: "[REDACTED_JWT]",
+    format: () => "[REDACTED_JWT]",
   },
   {
     pattern:
       /\b([A-Z0-9_]*(?:API_KEY|SECRET_KEY|SECRET|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|PASSWORD|PASSWD|ENCRYPTION_KEY|CLERK_SECRET_KEY|DATABASE_URL(?:_[A-Z0-9]+)?|CLIENT_SECRET))(\s*[:=]\s*["']?)([^\s"',;}\r\n]{6,})/gi,
-    replacement: "$1$2[REDACTED]",
+    format: (_m, key, sep) => `${key}${sep}[REDACTED]`,
   },
 ];
 
 export function redactSecrets(input: string): RedactionResult {
+  if (!input) {
+    return { text: input, redactionsCount: 0 };
+  }
   let text = input;
   let redactionsCount = 0;
 
   for (const rule of REDACTION_RULES) {
-    text = text.replace(rule.pattern, (...args: unknown[]) => {
-      const fullMatch = String(args[0] ?? "");
-      if (fullMatch.includes("[REDACTED")) {
-        return fullMatch;
+    text = text.replace(rule.pattern, (match: string, ...args: unknown[]) => {
+      if (match.includes("[REDACTED")) {
+        return match;
       }
       redactionsCount += 1;
-      if (rule.replacement.includes("$1")) {
-        const g1 = String(args[1] ?? "");
-        const g2 = String(args[2] ?? "");
-        return rule.replacement.replace("$1", g1).replace("$2", g2);
-      }
-      return rule.replacement;
+      const groups = args.filter((a): a is string => typeof a === "string");
+      return rule.format(match, ...groups);
     });
   }
 
   return { text, redactionsCount };
+}
+
+/**
+ * Centralized protection for untrusted external text (commit subjects, report fields, error messages).
+ * Order of operations:
+ *   1) Strip ANSI escapes and ASCII control chars (preserves Unicode/Spanish).
+ *   2) Redact secrets BEFORE truncating so secrets crossing truncation boundaries cannot partially leak.
+ *   3) Truncate cleanly to `maxChars`.
+ */
+export function sanitizeExternalText(raw: string, options: SanitizeTextOptions = {}): SanitizeTextResult {
+  const singleLine = options.singleLine ?? true;
+  const shouldRedact = options.redact ?? true;
+  const maxChars = options.maxChars;
+
+  let cleaned = raw
+    .replace(ANSI_OSC_RE, "")
+    .replace(ANSI_CSI_RE, "")
+    .replace(CONTROL_CHARS_RE, "");
+
+  if (singleLine) {
+    cleaned = cleaned.replace(/\r?\n+/g, " | ").trim();
+  } else {
+    cleaned = cleaned.trim();
+  }
+
+  let redactionsCount = 0;
+  if (shouldRedact && cleaned.length > 0) {
+    const red = redactSecrets(cleaned);
+    cleaned = red.text;
+    redactionsCount = red.redactionsCount;
+  }
+
+  let truncated = false;
+  if (maxChars !== undefined && maxChars >= 4 && cleaned.length > maxChars) {
+    cleaned = `${cleaned.slice(0, maxChars - 3)}...`;
+    truncated = true;
+  }
+
+  return { text: cleaned, redactionsCount, truncated };
 }
 
 export interface ExecSafeResult {

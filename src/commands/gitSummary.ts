@@ -5,6 +5,7 @@ import {
   resolveGitRepoRoot,
   type ParsedPorcelainV2,
 } from "../core/git.ts";
+import { sanitizeExternalText } from "../core/security.ts";
 import { EXIT_CODE, RuntimeCommandError, type CommandResult, type ParsedArgs } from "../core/types.ts";
 
 export type { ParsedPorcelainV2 };
@@ -113,7 +114,8 @@ export async function runGitSummary(parsed: ParsedArgs): Promise<CommandResult<G
   if (logRes.ok && logRes.stdout.trim().length > 0) {
     const [shortSha, date, subject] = logRes.stdout.trim().split("\x1f");
     if (shortSha) {
-      commit = { shortSha, date: date ?? "", subject: subject ?? "" };
+      const safeSubject = sanitizeExternalText(subject ?? "", { maxChars: 160, singleLine: true }).text;
+      commit = { shortSha, date: date ?? "", subject: safeSubject };
     }
   }
 

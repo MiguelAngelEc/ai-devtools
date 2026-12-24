@@ -458,4 +458,33 @@ describe("git summary and git diff on synthetic temporary repositories", () => {
     assert.equal(commitBracket.stdout.includes("UNSELECTED_TWO_SECRET_MARKER"), false, "diff-tree leaked informe2.txt via glob");
     assert.ok(commitBracket.stdout.includes("updated bracket"));
   });
+
+  it("H4 regression: redacts fake secrets and strips ANSI/control chars in commit subjects across all output modes", async () => {
+    const h4Dir = path.join(baseTemp, "h4-commit-subject");
+    fs.mkdirSync(h4Dir, { recursive: true });
+    initSyntheticRepo(h4Dir);
+    const fakeToken = "sk_live_FAKE_COMMIT_SUBJ_9876543210";
+    const fakeBearer = "OpaqueCommitBearer1234567890";
+    writeTextFile(h4Dir, "src/index.ts", "export const ok = true;\n");
+    gitIn(h4Dir, ["add", "."]);
+    gitIn(h4Dir, [
+      "commit",
+      "-m",
+      `fix: ajuste crédito \x1b[31mrojo\x1b[0m con ${fakeToken} y bearer ${fakeBearer}`,
+    ]);
+
+    for (const flags of [[], ["--json"], ["--compact"], ["--json", "--compact"]]) {
+      const res = await runCli(["git", "summary", "--project", h4Dir, ...flags]);
+      assert.equal(res.exitCode, EXIT_CODE.OK);
+      assert.equal(res.stdout.includes(fakeToken), false, `Commit token leaked in mode ${flags.join(" ")}`);
+      assert.equal(res.stdout.includes(fakeBearer), false, `Commit bearer leaked in mode ${flags.join(" ")}`);
+      assert.equal(res.stdout.includes("\x1b["), false, `ANSI sequence leaked in mode ${flags.join(" ")}`);
+      assert.equal(res.stderr.includes(fakeToken), false);
+    }
+
+    const fullJson = await runCli(["git", "summary", "--project", h4Dir, "--json"]);
+    const parsed = JSON.parse(fullJson.stdout) as { data: { commit: { subject: string } } };
+    assert.ok(parsed.data.commit.subject.includes("ajuste crédito rojo"));
+    assert.ok(parsed.data.commit.subject.includes("[REDACTED"));
+  });
 });

@@ -1,3 +1,4 @@
+import { sanitizeExternalText } from "./security.ts";
 import {
   AIDEV_VERSION,
   SCHEMA_VERSION,
@@ -41,6 +42,8 @@ export function renderCommandOutput<TData>(
   global: GlobalOptions,
   durationMs: number,
 ): { stdout: string; stderr: string } {
+  const safeWarnings = result.warnings.map((w) => sanitizeExternalText(w, { maxChars: 300, singleLine: true }).text);
+
   if (global.json) {
     if (global.compact) {
       const compactPayload = {
@@ -48,7 +51,7 @@ export function renderCommandOutput<TData>(
         ok: result.ok,
         code: result.exitCode,
         ...(result.truncated ? { truncated: true } : {}),
-        ...(result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+        ...(safeWarnings.length > 0 ? { warnings: safeWarnings } : {}),
         data: result.formatCompactJson ? result.formatCompactJson() : result.data,
       };
       return { stdout: `${JSON.stringify(compactPayload)}\n`, stderr: "" };
@@ -63,7 +66,7 @@ export function renderCommandOutput<TData>(
       ok: result.ok,
       exitCode: result.exitCode,
       ...(result.projectRoot ? { projectRoot: result.projectRoot } : {}),
-      warnings: result.warnings,
+      warnings: safeWarnings,
       data: result.data,
       meta: {
         durationMs,
@@ -84,8 +87,8 @@ export function renderCommandOutput<TData>(
   }
 
   const stderrLines =
-    result.warnings.length > 0 && !global.compact
-      ? result.warnings.map((w) => `[warn] ${w}`).join("\n") + "\n"
+    safeWarnings.length > 0 && !global.compact
+      ? safeWarnings.map((w) => `[warn] ${w}`).join("\n") + "\n"
       : "";
 
   return { stdout: `${human}\n`, stderr: stderrLines };
@@ -98,9 +101,11 @@ export function renderErrorOutput(
   exitCode: number,
   global: GlobalOptions,
 ): { stdout: string; stderr: string } {
+  const safeMessage = sanitizeExternalText(message, { maxChars: 500, singleLine: false }).text;
+
   if (global.json) {
     const payload = global.compact
-      ? { cmd: command, ok: false, code: exitCode, error: { code, message } }
+      ? { cmd: command, ok: false, code: exitCode, error: { code, message: safeMessage } }
       : {
           schemaVersion: SCHEMA_VERSION,
           tool: "aidev",
@@ -109,11 +114,11 @@ export function renderErrorOutput(
           readOnly: true,
           ok: false,
           exitCode,
-          error: { code, message },
+          error: { code, message: safeMessage },
         };
     // Structured error goes to stderr so stdout never emits malformed/mixed data on failure.
     const serialized = global.compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
     return { stdout: "", stderr: `${serialized}\n` };
   }
-  return { stdout: "", stderr: `aidev [${code}]: ${message}\n` };
+  return { stdout: "", stderr: `aidev [${code}]: ${safeMessage}\n` };
 }
