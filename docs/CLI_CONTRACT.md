@@ -23,7 +23,7 @@ Version de esquema: `1.0` | Version CLI: `0.1.0`
 | `--compact` | Booleano | Todos | Minimiza campos y formato. Combinado con `--json` produce JSON minificado de una linea con claves compactas. |
 | `--fast` | Booleano | `doctor` | Resuelve herramientas localmente mediante `PATH`/`PATHEXT` sin ejecutar binarios ni consultar versiones (`0` procesos externos). |
 | `--limit <n>` | Entero `[1..1000]` | `processes`, `git summary`, `git diff`, `reports summary` | Tope de registros, archivos o fallos devueltos. |
-| `--max-bytes <n>` | Entero `[256..20000000]` | `git diff`, `reports summary` y texto humano | Tope de bytes de lectura/emision. |
+| `--max-bytes <n>` | Entero (por comando) | `git diff` (`[256..5000000]`), `reports summary` (`[256..20000000]`), salida humana de otros comandos (`[256..5000000]`) | Tope independiente por operacion (fuente unica en `src/core/limits.ts`). Nunca trunca salidas `--json`. |
 | `--project <ruta>` | Ruta | Todos | Directorio raiz del proyecto objetivo (defecto: `process.cwd()`). Validado con `realpathSync`. |
 | `--config <ruta>` | Ruta | Todos | Ruta explicita a `aidev.config.json` dentro de `--project`. |
 
@@ -88,9 +88,12 @@ Una sola linea, sin indentacion ni metadatos redundantes:
 ## 5. Politica de estimacion de tokens y procesamiento incremental
 
 - **Estimacion de tokens:** Siempre se reporta como `approxTokens` junto a `method: "utf8_bytes_div_4_approx"` y nota explicita indicando que es una aproximacion por bytes UTF-8 dividida entre 4 (no sustituye al tokenizador interno de cada proveedor).
-- **Streaming / lectura acotada:**
-  - Los reportes `.jsonl` se leen linea por linea mediante `fs.createReadStream` + `node:readline`, cortando limpiamente al alcanzar `maxReportBytes` sin cargar el archivo completo en memoria.
+- **Streaming / lectura acotada y separacion de limites (`src/core/limits.ts`):**
+  - Los reportes `.jsonl` se leen linea por linea mediante `fs.createReadStream` + `node:readline`, cortando limpiamente al alcanzar `maxReportBytes` (`[256..20000000]` via `--max-bytes`, defecto `2_097_152` en `aidev.config.json`) sin cargar el archivo completo en memoria.
   - Los archivos JSON de reportes y archivos nuevos en `git diff --include-untracked` se leen con `readFileBounded` (`fs.readSync` con buffer acotado), detectando bytes nulos para descartar binarios antes de decodificar texto.
+  - Los limites de lectura/procesamiento de reportes (`<= 20 MB`) estan aislados de `git diff` (`<= 5 MB` por CLI; `<= 2 MB` en `aidev.config.json`; defecto `32_768` B / `12_288` B en `--compact`) y de la presentacion humana (`<= 5 MB`).
+  - El buffer de captura de subprocesos para patches de `git diff` se acota con `min(8 MiB, max(4 MiB, maxDiffBytes + 1 MiB))` (techo estricto de `8 MiB`). Si un diff crudo excede dicho techo, la operacion se rechaza explicitamente con error operativo (sin perdida silenciosa).
+  - `truncateUtf8` retrocede hasta un limite valido de punto de codigo UTF-8 para evitar caracteres de reemplazo (`U+FFFD`) o excesos de bytes con tildes, `ñ` o emojis. Los envolventes `--json` nunca se truncan a nivel de bytes.
 
 ---
 
