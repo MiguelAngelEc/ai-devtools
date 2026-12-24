@@ -453,6 +453,7 @@ export async function runGitDiff(parsed: ParsedArgs): Promise<CommandResult<GitD
     const patchRes = await execGitReadOnly(patchArgs, {
       cwd: repoRoot,
       maxBuffer: Math.max(4 * 1024 * 1024, maxDiffBytes * 4),
+      literalPathspecs: true,
     });
     if (!patchRes.ok) {
       throw new RuntimeCommandError(`Fallo al obtener el diff de los archivos seleccionados: ${patchRes.stderr.trim()}`);

@@ -397,4 +397,65 @@ describe("git summary and git diff on synthetic temporary repositories", () => {
     assert.equal(parsedNumstat[1]?.path, "assets/logo ñ.png");
     assert.equal(parsedNumstat[2]?.path, "carpeta espacio/archivo con tildes áéíóú.ts");
   });
+
+  it("H18 regression: treats exact Git pathspecs literally (brackets, dynamic dirs, renames) across diff-files, diff-index, and diff-tree", async () => {
+    const h18Dir = path.join(baseTemp, "h18-literal-pathspecs");
+    fs.mkdirSync(h18Dir, { recursive: true });
+    initSyntheticRepo(h18Dir);
+
+    writeTextFile(h18Dir, "informe[12].txt", "base bracket\n");
+    writeTextFile(h18Dir, "informe1.txt", "base one\n");
+    writeTextFile(h18Dir, "informe2.txt", "base two\n");
+    writeTextFile(h18Dir, "routes/[id]/page.ts", "export const dyn = 1;\n");
+    writeTextFile(h18Dir, "routes/i/page.ts", "export const siblingI = 1;\n");
+    writeTextFile(h18Dir, "src/viejo[12].txt", "linea1\nlinea2\nlinea3\n");
+    writeTextFile(h18Dir, "src/viejo1.txt", "uno1\nuno2\nuno3\n");
+    gitIn(h18Dir, ["add", "."]);
+    gitIn(h18Dir, ["commit", "-m", "chore: h18 baseline"]);
+
+    // Modify all files unstaged
+    writeTextFile(h18Dir, "informe[12].txt", "updated bracket\n");
+    writeTextFile(h18Dir, "informe1.txt", "UNSELECTED_ONE_SECRET_MARKER\n");
+    writeTextFile(h18Dir, "informe2.txt", "UNSELECTED_TWO_SECRET_MARKER\n");
+    writeTextFile(h18Dir, "routes/[id]/page.ts", "export const dyn = 2;\n");
+    writeTextFile(h18Dir, "routes/i/page.ts", "export const UNSELECTED_DYNAMIC_I = 2;\n");
+
+    // 1. diff-files (unstaged): selecting informe[12].txt must NOT include informe1.txt or informe2.txt
+    const unstagedBracket = await runCli(["git", "diff", "--project", h18Dir, "--files", "informe[12].txt", "--json"]);
+    assert.equal(unstagedBracket.exitCode, EXIT_CODE.OK);
+    assert.equal(unstagedBracket.stdout.includes("UNSELECTED_ONE_SECRET_MARKER"), false, "diff-files leaked informe1.txt via glob");
+    assert.equal(unstagedBracket.stdout.includes("UNSELECTED_TWO_SECRET_MARKER"), false, "diff-files leaked informe2.txt via glob");
+    assert.ok(unstagedBracket.stdout.includes("updated bracket"));
+
+    // 2. diff-files (unstaged): dynamic dir routes/[id]/page.ts must NOT match routes/i/page.ts
+    const unstagedDyn = await runCli(["git", "diff", "--project", h18Dir, "--files", "routes/[id]/page.ts", "--json"]);
+    assert.equal(unstagedDyn.exitCode, EXIT_CODE.OK);
+    assert.equal(unstagedDyn.stdout.includes("UNSELECTED_DYNAMIC_I"), false, "diff-files leaked routes/i/page.ts via [id] glob");
+    assert.ok(unstagedDyn.stdout.includes("export const dyn = 2;"));
+
+    // 3. diff-index (staged) including rename with brackets
+    gitIn(h18Dir, ["mv", "src/viejo[12].txt", "src/nuevo[12].txt"]);
+    writeTextFile(h18Dir, "src/nuevo[12].txt", "linea1\nlinea2\nlinea3-mod\n");
+    writeTextFile(h18Dir, "src/viejo1.txt", "UNSELECTED_RENAME_SIBLING\n");
+    gitIn(h18Dir, ["add", "."]);
+
+    const stagedBracket = await runCli(["git", "diff", "--project", h18Dir, "--mode", "staged", "--files", "informe[12].txt", "--json"]);
+    assert.equal(stagedBracket.exitCode, EXIT_CODE.OK);
+    assert.equal(stagedBracket.stdout.includes("UNSELECTED_ONE_SECRET_MARKER"), false, "diff-index leaked informe1.txt via glob");
+    assert.equal(stagedBracket.stdout.includes("UNSELECTED_TWO_SECRET_MARKER"), false, "diff-index leaked informe2.txt via glob");
+    assert.ok(stagedBracket.stdout.includes("updated bracket"));
+
+    const stagedRename = await runCli(["git", "diff", "--project", h18Dir, "--mode", "staged", "--files", "src/nuevo[12].txt", "--json"]);
+    assert.equal(stagedRename.exitCode, EXIT_CODE.OK);
+    assert.equal(stagedRename.stdout.includes("UNSELECTED_RENAME_SIBLING"), false, "diff-index rename leaked viejo1.txt via glob");
+    assert.ok(stagedRename.stdout.includes("linea3-mod"));
+
+    // 4. diff-tree (commit)
+    gitIn(h18Dir, ["commit", "-m", "feat: h18 changes"]);
+    const commitBracket = await runCli(["git", "diff", "--project", h18Dir, "--mode", "commit", "--files", "informe[12].txt", "--json"]);
+    assert.equal(commitBracket.exitCode, EXIT_CODE.OK);
+    assert.equal(commitBracket.stdout.includes("UNSELECTED_ONE_SECRET_MARKER"), false, "diff-tree leaked informe1.txt via glob");
+    assert.equal(commitBracket.stdout.includes("UNSELECTED_TWO_SECRET_MARKER"), false, "diff-tree leaked informe2.txt via glob");
+    assert.ok(commitBracket.stdout.includes("updated bracket"));
+  });
 });

@@ -5,6 +5,12 @@ export interface GitExecOptions {
   cwd: string;
   timeoutMs?: number;
   maxBuffer?: number;
+  /**
+   * When true, passes Git's global `--literal-pathspecs` flag so exact paths
+   * after `--` (e.g. `informe[12].txt`, `routes/[id]/page.ts`) are never
+   * interpreted as glob patterns.
+   */
+  literalPathspecs?: boolean;
 }
 
 export interface ParsedPorcelainV2 {
@@ -39,7 +45,8 @@ export interface CommitRefInspection {
  * optional index locks or rewrites .git/index while inspecting a repository.
  */
 export async function execGitReadOnly(args: string[], options: GitExecOptions): Promise<ExecSafeResult> {
-  return execFileSafe("git", args, {
+  const finalArgs = options.literalPathspecs ? ["--literal-pathspecs", ...args] : args;
+  return execFileSafe("git", finalArgs, {
     cwd: options.cwd,
     timeoutMs: options.timeoutMs ?? 8000,
     maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
