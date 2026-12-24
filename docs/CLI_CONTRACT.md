@@ -7,7 +7,7 @@ Version de esquema: `1.0` | Version CLI: `0.1.0`
 1. **Solo lectura por construccion:** Ningun comando de Fase 1 modifica archivos de proyectos inspeccionados, indice Git, configuraciones globales, bases de datos ni procesos del sistema.
 2. **Cero procesos residentes:** Cada invocacion arranca, consulta el minimo necesario, escribe salida acotada y termina liberando el 100% de la RAM.
 3. **Cero red y cero telemetria:** Ningun comando realiza `git fetch`, peticiones HTTP ni envio de metricas.
-4. **Argumentos estructurados:** Todos los subprocesos externos (`git`, `where.exe`, `tasklist.exe`, `ps`) se invocan mediante `execFile` con arreglos explicitos de argumentos (sin concatenacion de shell).
+4. **Argumentos estructurados y control de subprocesos:** Todos los subprocesos externos (`git`, `tasklist.exe`, `ps`, consultas de version en `doctor`) se invocan mediante `spawn` con `shell: false` y arreglos explicitos de argumentos (sin concatenacion de shell). En Windows, los shims `.cmd`/`.bat` se validan estrictamente contra metacaracteres de `cmd.exe` antes de invocarse, y cualquier subproceso que agote su tiempo limite o tope de buffer termina exclusivamente su propio arbol de procesos (`taskkill.exe /PID <pid> /T /F` en Windows; grupo de procesos en POSIX), nunca por nombre de ejecutable.
 5. **Separacion estricta de canales:**
    - `stdout`: exclusivamente datos (JSON valido o salida textual del comando).
    - `stderr`: exclusivamente errores (`aidev [CODE]: ...` o JSON de error si `--json` esta activo) y advertencias `[warn]` en modo humano no compacto.
@@ -21,6 +21,7 @@ Version de esquema: `1.0` | Version CLI: `0.1.0`
 | `--help`, `-h` | Booleano | Todos | Imprime la ayuda del comando en `stdout` con codigo `0`. |
 | `--json` | Booleano | Todos | Emite salida JSON estructurada en `stdout`. |
 | `--compact` | Booleano | Todos | Minimiza campos y formato. Combinado con `--json` produce JSON minificado de una linea con claves compactas. |
+| `--fast` | Booleano | `doctor` | Resuelve herramientas localmente mediante `PATH`/`PATHEXT` sin ejecutar binarios ni consultar versiones (`0` procesos externos). |
 | `--limit <n>` | Entero `[1..1000]` | `processes`, `git summary`, `git diff`, `reports summary` | Tope de registros, archivos o fallos devueltos. |
 | `--max-bytes <n>` | Entero `[256..20000000]` | `git diff`, `reports summary` y texto humano | Tope de bytes de lectura/emision. |
 | `--project <ruta>` | Ruta | Todos | Directorio raiz del proyecto objetivo (defecto: `process.cwd()`). Validado con `realpathSync`. |
@@ -120,3 +121,21 @@ Una sola linea, sin indentacion ni metadatos redundantes:
   - **0 commits (rama sin commit inicial):** sin `--commit`/`--range` devuelve codigo `0`, `filesChanged: 0`, `diff: ""` y advertencia explicita; con `--commit` explicito devuelve codigo `1` (`Referencia Git inexistente o invalida`).
   - **1 commit (commit raiz):** usa `git diff-tree --no-commit-id -r --root --no-ext-diff -M` de forma nativa (sin hash de arbol vacio hardcodeado).
   - **2+ commits o SHA explicito:** compara el padre y el commit mediante `git diff-tree`; si la referencia o rango no existe devuelve codigo `1` con mensaje claro.
+
+---
+
+## 8. Resolucion nativa de herramientas y control de subprocesos (`doctor`)
+
+- **Resolucion sin `where.exe`:** `doctor` resuelve ejecutables mediante bibliotecas estandar de Node.js (`PATH` y `PATHEXT` en Windows, `PATH` + permiso de ejecucion en POSIX), respetando precedencia, espacios/Unicode, deduplicacion de directorios y verificando que el objetivo sea un archivo regular legible/ejecutable (nunca un directorio).
+- **Bloqueo de ejecucion automatica desde el proyecto:** Se descartan entradas relativas (`.`, vacias) y rutas ubicadas dentro del directorio actual (`CWD`) o del `--project` inspeccionado.
+- **Modo rapido (`--fast`):** Ejecuta unicamente resolucion local en `PATH` (`0` procesos externos, sin consultas de version ni red) y marca las herramientas encontradas como `status: "found_unverified"` (`available: true`, `version: null`).
+- **Modelo de estados de herramientas (`ToolProbe.status`):**
+  - `verified`: encontrada y version verificada (`available: true`).
+  - `found_unverified`: encontrada localmente en modo `--fast` sin ejecutar binario (`available: true`).
+  - `timeout`: encontrada en `PATH`, pero la consulta de version agoto el tiempo; **no se declara ausente** (`available: true`, emite advertencia).
+  - `absent`: no encontrada en directorios seguros de `PATH` (`available: false`).
+  - `exec_error`: encontrada en `PATH`, pero la consulta de version fallo con error (`available: false`, detalle saneado y redactado).
+  - `disallowed_path`: candidata descartada por ubicarse en `CWD`/proyecto o por contener metacaracteres inseguros en un script `.cmd`/`.bat` (`available: false`).
+- **Limitaciones tecnicas documentadas (bibliotecas estandar en Windows):**
+  - Windows `CreateProcessW` no puede ejecutar archivos `.cmd`/`.bat` sin `cmd.exe`, por lo que `aidev` valida estrictamente la ruta y argumentos contra metacaracteres de `cmd.exe` (`&|<>^%"!`;$\r\n`) y rechaza rutas no seguras como `disallowed_path`.
+  - La terminacion del arbol de procesos en Windows depende de `System32\taskkill.exe /PID <pid> /T /F` (con respaldo `child.kill("SIGKILL")`), y en un escenario extremo donde un proceso hijo desprenda procesos fuera del arbol o `taskkill.exe` sea bloqueado por politicas del sistema, Node.js estandar sin APIs nativas Win32 Job Objects no puede garantizar el cierre de procesos desacoplados.

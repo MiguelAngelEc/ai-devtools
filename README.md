@@ -46,7 +46,7 @@ node bin/aidev.mjs doctor --compact
 
 | Comando | Que hace | Opciones clave |
 |---|---|---|
-| `aidev doctor` | Diagnostica SO, Node, RAM, Git, gestores (`pnpm`/`npm`/`yarn`), herramientas auxiliares (`rg`, `fd`, `jq`, `gh`, `docker`, `pwsh`, `python`, `go`) y estado del proyecto. | `--project`, `--config`, `--json`, `--compact` |
+| `aidev doctor` | Diagnostica SO, Node, RAM, Git, gestores (`pnpm`/`npm`/`yarn`), herramientas auxiliares (`rg`, `fd`, `jq`, `gh`, `docker`, `pwsh`, `python`, `go`) y estado del proyecto. Soporta `--fast` (`0` procesos externos). | `--fast`, `--project`, `--config`, `--json`, `--compact` |
 | `aidev memory` | Reporta RAM total, usada, libre y porcentaje contra umbrales configurables. | `--warn-pct`, `--critical-pct`, `--min-free-mb`, `--fail-on-critical` |
 | `aidev processes` | Agrupa procesos de desarrollo relevantes, suma RAM por grupo y detecta posibles duplicados sin cerrar procesos ni mostrar argumentos sensibles. | `--all`, `--limit` |
 | `aidev git summary` | Resume rama, commit, cambios (`staged`, `modified`, `untracked`), conflictos, diferencia local con upstream (sin `fetch`), modulos y worktrees. | `--project`, `--limit` |

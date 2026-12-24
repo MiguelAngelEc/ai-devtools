@@ -10,7 +10,7 @@ CLI universal, ligera, sin dependencias externas de ejecucion y **estrictamente 
 
 | Comando | Cuando utilizarlo | Forma compacta recomendada para IA |
 |---|---|---|
-| `aidev doctor` | Al iniciar sesion o diagnosticar entorno (SO, Node, Git, gestores, herramientas auxiliares, RAM). | `aidev doctor --compact` o `--json --compact` |
+| `aidev doctor` | Al iniciar sesion o diagnosticar entorno (SO, Node, Git, gestores, herramientas auxiliares, RAM). Usa `--fast` para verificacion instantanea en `PATH` sin ejecutar binarios. | `aidev doctor --fast --compact` o `aidev doctor --json --compact` |
 | `aidev memory` | **Antes** de compilaciones, suites de integracion o Playwright en equipos de 16 GB. | `aidev memory --compact --fail-on-critical` |
 | `aidev processes` | Para detectar procesos pesados o duplicados (sin cerrar nada ni exponer argumentos sensibles). | `aidev processes --compact --limit 10` |
 | `aidev git summary` | Para conocer rama, commit, cambios, conflictos, modulos y worktrees **sin hacer fetch**. | `aidev git summary --project <ruta> --compact` |
