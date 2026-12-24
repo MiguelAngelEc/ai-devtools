@@ -5,6 +5,7 @@ const BOOLEAN_FLAGS = new Set([
   "h",
   "json",
   "compact",
+  "fast",
   "all",
   "stat-only",
   "include-untracked",
