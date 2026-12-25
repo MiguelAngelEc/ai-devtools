@@ -384,7 +384,14 @@ async function terminateProcessTree(child: ChildProcess): Promise<boolean> {
           resolve();
         }
       };
-      const guardTimer = setTimeout(done, 3000);
+      const guardTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Process may already be gone.
+        }
+        done();
+      }, 6000);
       guardTimer.unref();
 
       try {
@@ -439,6 +446,14 @@ async function terminateProcessTree(child: ChildProcess): Promise<boolean> {
         }
       }
     }
+  }
+
+  // Allow a brief OS teardown settle window (up to 100 ms) so process-exit verification is accurate.
+  for (let i = 0; i < 5 && isPidAlive(pid); i += 1) {
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 20);
+      t.unref();
+    });
   }
 
   return !isPidAlive(pid);

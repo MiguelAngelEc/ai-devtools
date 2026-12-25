@@ -245,7 +245,7 @@ setTimeout(() => {}, 30000);
       const unrelatedPid = unrelatedChild.pid ?? 0;
       assert.ok(unrelatedPid > 0 && isPidAlive(unrelatedPid));
 
-      const res = await execFileSafe(process.execPath, [parentScript], { timeoutMs: 1200 });
+      const res = await execFileSafe(process.execPath, [parentScript], { timeoutMs: 2500 });
       assert.equal(res.ok, false);
       assert.equal(res.timedOut, true);
       assert.equal(res.terminated, true);
@@ -280,7 +280,7 @@ setTimeout(() => {}, 30000);
           "slowtree.cmd",
           `@echo off\r\n"${process.execPath}" "${cmdParentScript}"\r\n`,
         );
-        const cmdRes = await execResolvedToolSafe(slowCmd, ["--version"], { timeoutMs: 1500 });
+        const cmdRes = await execResolvedToolSafe(slowCmd, ["--version"], { timeoutMs: 3000 });
         assert.equal(cmdRes.ok, false);
         assert.equal(cmdRes.timedOut, true);
         assert.equal(cmdRes.terminated, true);
@@ -387,7 +387,7 @@ setTimeout(() => {}, 30000);
         env: synthEnv,
         cwd: projectDir,
         toolSpecs: specs,
-        versionTimeoutMs: 1200,
+        versionTimeoutMs: 3000,
       });
 
       assert.equal(fullRes.data.mode, "full");

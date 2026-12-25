@@ -11,8 +11,12 @@ const hasStripTypes =
   Boolean(process.features && "typescript" in process.features && process.features.typescript);
 
 if (hasStripTypes) {
-  await import(new URL("../src/cli.ts", import.meta.url).href);
+  // Single Node.js process path (Node >= 22.18/23.6+ or invoked with --experimental-strip-types).
+  const { main } = await import(new URL("../src/cli.ts", import.meta.url).href);
+  await main(process.argv.slice(2));
 } else {
+  // Node 22.6..22.17 compatibility fallback: native strip-types requires --experimental-strip-types
+  // at process startup (measured faster and warning-free vs module.register + stripTypeScriptTypes).
   const result = spawnSync(
     process.execPath,
     [
