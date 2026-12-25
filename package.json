@@ -12,9 +12,13 @@
   },
   "scripts": {
     "aidev": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts",
+    "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/*.test.ts",
+    "verify": "npm run typecheck && npm test",
     "benchmark": "node --experimental-strip-types --disable-warning=ExperimentalWarning benchmarks/run-benchmarks.ts"
   },
-  "dependencies": {},
-  "devDependencies": {}
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
 }
