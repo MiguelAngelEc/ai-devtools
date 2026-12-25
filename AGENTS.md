@@ -34,8 +34,9 @@ CLI universal, ligera, sin dependencias externas de ejecucion y **estrictamente 
 | `2` | Argumentos CLI invalidos o `aidev.config.json` invalido/con campos ejecutables prohibidos. | Corregir flags o configuracion usando `--help`. |
 | `3` | Bloqueo de seguridad o recurso (ruta fuera del proyecto, symlink de escape, archivo sensible, o RAM critica con `--fail-on-critical`). | Detener la operacion pesada o respetar el limite de seguridad; nunca intentar evadirlo. |
 
-## Convencion de canales
+## Convencion de canales y verificacion local
 
 - `stdout`: exclusivamente datos (texto estructurado o JSON valido).
 - `stderr`: exclusivamente diagnosticos, advertencias en modo humano o errores.
 - Las estimaciones de tokens (`approxTokens`) son siempre **aproximadas** (`utf8_bytes_div_4_approx`).
+- Verificacion estatica y pruebas (solo al desarrollar `ai-devtools`, nunca al invocar `aidev`): `npm run typecheck`, `npm test` y `npm run verify`.

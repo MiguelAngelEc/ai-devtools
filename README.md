@@ -10,7 +10,7 @@ CLI universal, ligera, sin dependencias externas de ejecucion y **estrictamente 
 
 - **Node.js >= 22.6.0** (verificado en **Node.js v22.14.0** con `--experimental-strip-types`).
 - **Git** (para `git summary` y `git diff`).
-- **Cero dependencias externas de ejecucion** (`dependencies: {}`, sin `node_modules`).
+- **Cero dependencias externas de ejecucion** (`dependencies: {}`). El CLI corre directamente sin `node_modules`; `typescript` y `@types/node` existen unicamente como `devDependencies` para comprobacion estatica (`npm run typecheck`).
 
 ---
 
@@ -70,11 +70,17 @@ El adaptador por proyecto es estrictamente declarativo (sin comandos ejecutables
 Todas las pruebas usan repositorios y reportes sinteticos temporales en el directorio temporal del sistema operativo (nunca tocan otros proyectos ni ejecutan pruebas de terceros):
 
 ```powershell
+# Comprobacion estatica de tipos (sin emitir JS):
+npm run typecheck
+
 # Ejecutar suite unitaria secuencial y ligera:
-node --experimental-strip-types --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/*.test.ts
+npm test
+
+# Verificacion completa (typecheck + suite secuencial):
+npm run verify
 
 # Ejecutar benchmark sintetico ligero (se detiene automaticamente si RAM libre < 1200 MB):
-node --experimental-strip-types --disable-warning=ExperimentalWarning benchmarks/run-benchmarks.ts
+npm run benchmark
 ```
 
 ---
