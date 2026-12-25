@@ -1,6 +1,7 @@
 import os from "node:os";
 import { getBoolFlag, getStringFlag, parsePositiveInt } from "../core/args.ts";
 import { loadProjectConfig } from "../core/config.ts";
+import { LIMITS, validateMemoryThresholds } from "../core/limits.ts";
 import { EXIT_CODE, type CommandResult, type MemoryThresholds, type ParsedArgs } from "../core/types.ts";
 
 export interface MemoryData {
@@ -75,15 +76,25 @@ export async function runMemory(parsed: ParsedArgs): Promise<CommandResult<Memor
   const minFreeRaw = getStringFlag(parsed, "min-free-mb");
   const failOnCritical = getBoolFlag(parsed, "fail-on-critical");
 
-  const thresholds: MemoryThresholds = {
-    warnPercent: warnRaw ? parsePositiveInt(warnRaw, "warn-pct", 10, 99) : loaded.config.memoryThresholds.warnPercent,
-    criticalPercent: critRaw
-      ? parsePositiveInt(critRaw, "critical-pct", 15, 100)
-      : loaded.config.memoryThresholds.criticalPercent,
-    minFreeMb: minFreeRaw
-      ? parsePositiveInt(minFreeRaw, "min-free-mb", 64, 131_072)
-      : loaded.config.memoryThresholds.minFreeMb,
-  };
+  const thresholds: MemoryThresholds = validateMemoryThresholds(
+    {
+      warnPercent: warnRaw
+        ? parsePositiveInt(warnRaw, "warn-pct", LIMITS.memoryRanges.warnPercent.min, LIMITS.memoryRanges.warnPercent.max)
+        : loaded.config.memoryThresholds.warnPercent,
+      criticalPercent: critRaw
+        ? parsePositiveInt(
+            critRaw,
+            "critical-pct",
+            LIMITS.memoryRanges.criticalPercent.min,
+            LIMITS.memoryRanges.criticalPercent.max,
+          )
+        : loaded.config.memoryThresholds.criticalPercent,
+      minFreeMb: minFreeRaw
+        ? parsePositiveInt(minFreeRaw, "min-free-mb", LIMITS.memoryRanges.minFreeMb.min, LIMITS.memoryRanges.minFreeMb.max)
+        : loaded.config.memoryThresholds.minFreeMb,
+    },
+    "cli",
+  );
 
   const { data, warnings } = evaluateMemorySnapshot(os.totalmem(), os.freemem(), thresholds);
   const blocked = failOnCritical && data.status === "critical";

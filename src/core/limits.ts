@@ -1,4 +1,4 @@
-import { CliUsageError } from "./types.ts";
+import { CliUsageError, ConfigValidationError, type MemoryThresholds } from "./types.ts";
 
 export interface NumericRange {
   readonly min: number;
@@ -22,6 +22,16 @@ export const LIMITS = {
     maxCompactDiffBytes: 12_288,
     maxFileBytes: 65_536,
     maxReportBytes: 2_097_152,
+  },
+  memoryDefaults: {
+    warnPercent: 80,
+    criticalPercent: 90,
+    minFreeMb: 1200,
+  },
+  memoryRanges: {
+    warnPercent: { min: 10, max: 99 },
+    criticalPercent: { min: 15, max: 100 },
+    minFreeMb: { min: 64, max: 131_072 },
   },
   configRanges: {
     maxItems: { min: 1, max: 1_000 },
@@ -80,4 +90,50 @@ export function computeGitDiffSubprocessMaxBuffer(maxDiffBytes: number): number 
     LIMITS.subprocess.gitDiffMaxBufferBytes,
     Math.max(LIMITS.subprocess.gitDiffMinBufferBytes, withHeadroom),
   );
+}
+
+/**
+ * Shared validator for effective memory thresholds across CLI flags and aidev.config.json (H8).
+ * Enforces numeric ranges and `warnPercent <= criticalPercent` using a single source of truth.
+ */
+export function validateMemoryThresholds(
+  thresholds: MemoryThresholds,
+  source: "cli" | "config",
+): MemoryThresholds {
+  const makeError = (msg: string): Error =>
+    source === "config" ? new ConfigValidationError(msg) : new CliUsageError(msg);
+
+  const checkRange = (val: number, label: string, range: NumericRange): void => {
+    if (typeof val !== "number" || !Number.isFinite(val) || val < range.min || val > range.max) {
+      throw makeError(`'${label}' debe ser un numero en el rango [${range.min}..${range.max}] (recibido: ${val}).`);
+    }
+  };
+
+  checkRange(
+    thresholds.warnPercent,
+    source === "config" ? "memoryThresholds.warnPercent" : "--warn-pct",
+    LIMITS.memoryRanges.warnPercent,
+  );
+  checkRange(
+    thresholds.criticalPercent,
+    source === "config" ? "memoryThresholds.criticalPercent" : "--critical-pct",
+    LIMITS.memoryRanges.criticalPercent,
+  );
+  checkRange(
+    thresholds.minFreeMb,
+    source === "config" ? "memoryThresholds.minFreeMb" : "--min-free-mb",
+    LIMITS.memoryRanges.minFreeMb,
+  );
+
+  if (thresholds.warnPercent > thresholds.criticalPercent) {
+    const labels =
+      source === "config"
+        ? "'memoryThresholds.warnPercent' no puede ser mayor que 'criticalPercent'"
+        : "Umbral efectivo '--warn-pct' no puede ser mayor que '--critical-pct'";
+    throw makeError(
+      `${labels} (efectivo: warn=${thresholds.warnPercent}%, critical=${thresholds.criticalPercent}%).`,
+    );
+  }
+
+  return thresholds;
 }

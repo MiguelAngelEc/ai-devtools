@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { LIMITS } from "./limits.ts";
+import { LIMITS, validateMemoryThresholds } from "./limits.ts";
 import { resolveSafeProjectPath, resolveSafeProjectRoot } from "./security.ts";
 import {
   ConfigValidationError,
@@ -39,9 +39,9 @@ export const DEFAULT_CONFIG: AidevConfig = {
   },
   moduleGroups: {},
   memoryThresholds: {
-    warnPercent: 80,
-    criticalPercent: 90,
-    minFreeMb: 1200,
+    warnPercent: LIMITS.memoryDefaults.warnPercent,
+    criticalPercent: LIMITS.memoryDefaults.criticalPercent,
+    minFreeMb: LIMITS.memoryDefaults.minFreeMb,
   },
 };
 
@@ -223,22 +223,30 @@ export function validateConfigObject(raw: unknown, fallbackProjectName: string):
       }
     }
     if (rawMem["warnPercent"] !== undefined) {
-      memoryThresholds.warnPercent = assertSafeNumber(rawMem["warnPercent"], "memoryThresholds.warnPercent", 10, 99);
+      memoryThresholds.warnPercent = assertSafeNumber(
+        rawMem["warnPercent"],
+        "memoryThresholds.warnPercent",
+        LIMITS.memoryRanges.warnPercent.min,
+        LIMITS.memoryRanges.warnPercent.max,
+      );
     }
     if (rawMem["criticalPercent"] !== undefined) {
       memoryThresholds.criticalPercent = assertSafeNumber(
         rawMem["criticalPercent"],
         "memoryThresholds.criticalPercent",
-        15,
-        100,
+        LIMITS.memoryRanges.criticalPercent.min,
+        LIMITS.memoryRanges.criticalPercent.max,
       );
     }
     if (rawMem["minFreeMb"] !== undefined) {
-      memoryThresholds.minFreeMb = assertSafeNumber(rawMem["minFreeMb"], "memoryThresholds.minFreeMb", 64, 131_072);
+      memoryThresholds.minFreeMb = assertSafeNumber(
+        rawMem["minFreeMb"],
+        "memoryThresholds.minFreeMb",
+        LIMITS.memoryRanges.minFreeMb.min,
+        LIMITS.memoryRanges.minFreeMb.max,
+      );
     }
-    if (memoryThresholds.warnPercent > memoryThresholds.criticalPercent) {
-      throw new ConfigValidationError("'memoryThresholds.warnPercent' no puede ser mayor que 'criticalPercent'.");
-    }
+    validateMemoryThresholds(memoryThresholds, "config");
   }
 
   return {

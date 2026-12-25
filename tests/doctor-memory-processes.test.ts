@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { runCli } from "../src/cli.ts";
 import { evaluateMemorySnapshot } from "../src/commands/memory.ts";
@@ -84,5 +87,105 @@ describe("doctor, memory, and processes", () => {
     assert.equal(payload.cmd, "doctor");
     assert.equal(payload.ok, true);
     assert.ok(payload.data.node.startsWith("v22."));
+  });
+
+  it("H8 regression: validates effective memory thresholds consistently across defaults, config, CLI precedence, and all output formats", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aidev-h8-mem-"));
+    try {
+      // 1) Explicit inverted CLI flags must fail with exit code 2 across all formats & --fail-on-critical.
+      for (const extra of [[], ["--compact"], ["--json"], ["--json", "--compact"], ["--fail-on-critical", "--json"]]) {
+        const res = await runCli(["memory", "--warn-pct", "95", "--critical-pct", "80", ...extra]);
+        assert.equal(
+          res.exitCode,
+          EXIT_CODE.USAGE_OR_CONFIG_ERROR,
+          `Inverted thresholds must exit 2 for flags ${extra.join(" ")}`,
+        );
+        assert.equal(res.stdout, "");
+        if (extra.includes("--json")) {
+          const errObj = JSON.parse(res.stderr) as { ok: boolean; error: { message: string } };
+          assert.equal(errObj.ok, false);
+          assert.ok(errObj.error.message.includes("warn"));
+        } else {
+          assert.ok(res.stderr.includes("warn"));
+        }
+      }
+
+      // 2) Effective inversion against defaults (default warn=80, critical=90).
+      const warnAboveDefaultCrit = await runCli(["memory", "--warn-pct", "95", "--json"]);
+      assert.equal(warnAboveDefaultCrit.exitCode, EXIT_CODE.USAGE_OR_CONFIG_ERROR);
+      assert.equal(warnAboveDefaultCrit.stdout, "");
+
+      const critBelowDefaultWarn = await runCli(["memory", "--critical-pct", "70", "--json"]);
+      assert.equal(critBelowDefaultWarn.exitCode, EXIT_CODE.USAGE_OR_CONFIG_ERROR);
+      assert.equal(critBelowDefaultWarn.stdout, "");
+
+      // 3) Out-of-range / invalid values rejected with exit code 2.
+      const invalidCases = [
+        ["--warn-pct", "9"],
+        ["--warn-pct", "100"],
+        ["--warn-pct", "-5"],
+        ["--warn-pct", "abc"],
+        ["--critical-pct", "14"],
+        ["--critical-pct", "101"],
+        ["--min-free-mb", "0"],
+        ["--min-free-mb", "63"],
+        ["--min-free-mb", "131073"],
+      ];
+      for (const args of invalidCases) {
+        const res = await runCli(["memory", ...args, "--json"]);
+        assert.equal(res.exitCode, EXIT_CODE.USAGE_OR_CONFIG_ERROR, `Expected exit 2 for ${args.join(" ")}`);
+        assert.equal(res.stdout, "");
+      }
+
+      // 4) Boundary warn-pct === critical-pct is valid per contract (warn <= critical).
+      const equalRes = await runCli(["memory", "--warn-pct", "85", "--critical-pct", "85", "--json"]);
+      assert.equal(equalRes.exitCode, EXIT_CODE.OK);
+      const equalPayload = JSON.parse(equalRes.stdout) as {
+        data: { thresholds: { warnPercent: number; criticalPercent: number } };
+      };
+      assert.equal(equalPayload.data.thresholds.warnPercent, 85);
+      assert.equal(equalPayload.data.thresholds.criticalPercent, 85);
+
+      // 5) Effective validation with aidev.config.json and CLI > config precedence.
+      fs.writeFileSync(
+        path.join(tmpDir, "aidev.config.json"),
+        JSON.stringify({
+          projectName: "h8-demo",
+          memoryThresholds: { warnPercent: 65, criticalPercent: 75, minFreeMb: 1024 },
+        }),
+        "utf8",
+      );
+
+      // CLI --warn-pct 80 violates config criticalPercent=75 -> exit 2.
+      const cliVsCfgWarn = await runCli(["memory", "--project", tmpDir, "--warn-pct", "80", "--json"]);
+      assert.equal(cliVsCfgWarn.exitCode, EXIT_CODE.USAGE_OR_CONFIG_ERROR);
+
+      // CLI --critical-pct 60 violates config warnPercent=65 -> exit 2.
+      const cliVsCfgCrit = await runCli(["memory", "--project", tmpDir, "--critical-pct", "60", "--json"]);
+      assert.equal(cliVsCfgCrit.exitCode, EXIT_CODE.USAGE_OR_CONFIG_ERROR);
+
+      // CLI overrides both cleanly (50 <= 60) -> exit 0 with CLI precedence.
+      const cliOverridesBoth = await runCli([
+        "memory",
+        "--project",
+        tmpDir,
+        "--warn-pct",
+        "50",
+        "--critical-pct",
+        "60",
+        "--min-free-mb",
+        "512",
+        "--json",
+      ]);
+      assert.equal(cliOverridesBoth.exitCode, EXIT_CODE.OK);
+      const ovData = JSON.parse(cliOverridesBoth.stdout) as {
+        data: { thresholds: { warnPercent: number; criticalPercent: number; minFreeMb: number } };
+      };
+      assert.equal(ovData.data.thresholds.warnPercent, 50);
+      assert.equal(ovData.data.thresholds.criticalPercent, 60);
+      assert.equal(ovData.data.thresholds.minFreeMb, 512);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
