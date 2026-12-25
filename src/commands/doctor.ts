@@ -339,7 +339,7 @@ export async function runDoctor(
   const allProbes = await probeDoctorTools({
     fast,
     projectRoot: loaded.projectRoot,
-    runtime,
+    ...(runtime !== undefined ? { runtime } : {}),
   });
 
   const gitProbe =

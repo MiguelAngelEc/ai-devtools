@@ -132,25 +132,30 @@ export function parseArgs(argv: string[]): ParsedArgs {
     positionals.push(token);
   }
 
+  const parsedLimit =
+    typeof flags["limit"] === "string"
+      ? parsePositiveInt(flags["limit"], "limit", LIMITS.cliRanges.limit.min, LIMITS.cliRanges.limit.max)
+      : undefined;
+  const parsedMaxBytes =
+    typeof flags["max-bytes"] === "string"
+      ? parsePositiveInt(
+          flags["max-bytes"],
+          "max-bytes",
+          LIMITS.cliRanges.maxBytesAbsolute.min,
+          LIMITS.cliRanges.maxBytesAbsolute.max,
+        )
+      : undefined;
+  const parsedProject = typeof flags["project"] === "string" ? flags["project"] : undefined;
+  const parsedConfig = typeof flags["config"] === "string" ? flags["config"] : undefined;
+
   const global: GlobalOptions = {
     help: Boolean(flags["help"]),
     json: Boolean(flags["json"]),
     compact: Boolean(flags["compact"]),
-    limit:
-      typeof flags["limit"] === "string"
-        ? parsePositiveInt(flags["limit"], "limit", LIMITS.cliRanges.limit.min, LIMITS.cliRanges.limit.max)
-        : undefined,
-    maxBytes:
-      typeof flags["max-bytes"] === "string"
-        ? parsePositiveInt(
-            flags["max-bytes"],
-            "max-bytes",
-            LIMITS.cliRanges.maxBytesAbsolute.min,
-            LIMITS.cliRanges.maxBytesAbsolute.max,
-          )
-        : undefined,
-    project: typeof flags["project"] === "string" ? flags["project"] : undefined,
-    config: typeof flags["config"] === "string" ? flags["config"] : undefined,
+    ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
+    ...(parsedMaxBytes !== undefined ? { maxBytes: parsedMaxBytes } : {}),
+    ...(parsedProject !== undefined ? { project: parsedProject } : {}),
+    ...(parsedConfig !== undefined ? { config: parsedConfig } : {}),
   };
 
   return { positionals, flags, global };

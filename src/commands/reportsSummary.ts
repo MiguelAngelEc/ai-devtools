@@ -197,13 +197,14 @@ function parseVitestJson(
             const safeMsg = sanitizeField(failMsgs, REPORT_FIELD_LIMITS.message);
             redactions += safeSuite.redactions + safeTitle.redactions + safeFile.redactions + safeMsg.redactions;
             const loc = typeof ao["location"] === "object" && ao["location"] !== null ? (ao["location"] as Record<string, unknown>) : null;
+            const locLine = typeof loc?.["line"] === "number" ? loc["line"] : undefined;
             failures.push({
               source: relSource,
               framework: "vitest",
               suite: safeSuite.text,
               title: safeTitle.text,
               file: safeFile.text,
-              line: typeof loc?.["line"] === "number" ? loc["line"] : undefined,
+              ...(locLine !== undefined ? { line: locLine } : {}),
               attempts: invocations,
               retries,
               message: safeMsg.text,
@@ -355,8 +356,8 @@ function parsePlaywrightJson(
               framework: "playwright",
               suite: safeSuite.text,
               title: safeTitle.text,
-              file: safeFile?.text,
-              line: specLine,
+              ...(safeFile ? { file: safeFile.text } : {}),
+              ...(specLine !== undefined ? { line: specLine } : {}),
               attempts,
               retries,
               message: safeMsg.text,
@@ -384,8 +385,8 @@ function parsePlaywrightJson(
                 framework: "playwright",
                 suite: safeSuite.text,
                 title: safeTitle.text,
-                file: safeFile?.text,
-                line: specLine,
+                ...(safeFile ? { file: safeFile.text } : {}),
+                ...(specLine !== undefined ? { line: specLine } : {}),
                 attempts,
                 retries,
                 message: safeMsg.text,
@@ -570,13 +571,15 @@ async function parseJsonlReport(
                 : `${f} prueba(s) fallida(s) en ${safeSuite.text}`;
           const safeMsg = sanitizeField(msgRaw, REPORT_FIELD_LIMITS.message);
           redactions += safeSuite.redactions + safeMsg.redactions;
+          const recAttempts = typeof rec["attempts"] === "number" ? rec["attempts"] : undefined;
+          const recRetries = typeof rec["retries"] === "number" ? rec["retries"] : undefined;
           failures.push({
             source: relSource,
             framework: "jsonl",
             suite: safeSuite.text,
             title: safeSuite.text,
-            attempts: typeof rec["attempts"] === "number" ? rec["attempts"] : undefined,
-            retries: typeof rec["retries"] === "number" ? rec["retries"] : undefined,
+            ...(recAttempts !== undefined ? { attempts: recAttempts } : {}),
+            ...(recRetries !== undefined ? { retries: recRetries } : {}),
             message: safeMsg.text,
           });
         }

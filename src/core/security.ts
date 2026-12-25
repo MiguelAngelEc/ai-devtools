@@ -573,7 +573,7 @@ export async function execFileSafe(
             notFound: false,
             terminated: finalDead,
             bufferExceeded,
-            pid: childPid,
+            ...(childPid !== undefined ? { pid: childPid } : {}),
           });
         }, 1200);
         closeGuardTimer.unref();
@@ -631,7 +631,7 @@ export async function execFileSafe(
         notFound: err.code === "ENOENT",
         terminated: childPid ? !isPidAlive(childPid) : true,
         bufferExceeded,
-        pid: childPid,
+        ...(childPid !== undefined ? { pid: childPid } : {}),
       });
     });
 
@@ -656,7 +656,7 @@ export async function execFileSafe(
           notFound: false,
           terminated: timedOut || bufferExceeded ? terminated || finalDead : false,
           bufferExceeded,
-          pid: childPid,
+          ...(childPid !== undefined ? { pid: childPid } : {}),
         });
       };
 

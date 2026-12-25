@@ -259,7 +259,7 @@ export function parseGitNumstatZ(raw: string): NumstatEntry[] {
       if (destPath) {
         rows.push({
           path: destPath,
-          previousPath: origPath || undefined,
+          ...(origPath ? { previousPath: origPath } : {}),
           insertions,
           deletions,
           binary,
