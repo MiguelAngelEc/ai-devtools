@@ -487,4 +487,87 @@ describe("git summary and git diff on synthetic temporary repositories", () => {
     assert.ok(parsed.data.commit.subject.includes("ajuste crédito rojo"));
     assert.ok(parsed.data.commit.subject.includes("[REDACTED"));
   });
+
+  it("H10 regression: git summary --compact exposes actionable paths, renames, deletions, conflicts, truncation, Unicode, and protects sensitive paths", async () => {
+    const h10Dir = path.join(baseTemp, "h10-compact-summary");
+    fs.mkdirSync(h10Dir, { recursive: true });
+    initSyntheticRepo(h10Dir);
+
+    writeTextFile(h10Dir, "src/base.ts", "export const a = 1;\n");
+    writeTextFile(h10Dir, "src/obsoleto.ts", "export const old = 1;\n");
+    writeTextFile(h10Dir, "src/antiguo nombre.ts", "export const r = 1;\nexport const r2 = 2;\nexport const r3 = 3;\n");
+    writeTextFile(h10Dir, ".env", "DATABASE_URL=postgresql://u:FAKE_H10_PASS@localhost/db\n");
+    gitIn(h10Dir, ["add", "."]);
+    gitIn(h10Dir, ["commit", "-m", "chore: h10 baseline"]);
+
+    // 1) Clean repo must produce a single minimal line with state=clean.
+    const cleanRes = await runCli(["git", "summary", "--project", h10Dir, "--compact"]);
+    assert.equal(cleanRes.exitCode, EXIT_CODE.OK);
+    assert.equal(cleanRes.stderr, "");
+    const cleanLines = cleanRes.stdout.trim().split(/\r?\n/);
+    assert.equal(cleanLines.length, 1);
+    assert.ok(cleanLines[0]?.includes("state=clean"));
+
+    // 2) Mixed staged, unstaged, deleted, Unicode rename, untracked, secret-in-filename, and sensitive paths.
+    writeTextFile(h10Dir, "src/base.ts", "export const a = 2;\n");
+    gitIn(h10Dir, ["rm", "src/obsoleto.ts"]);
+    gitIn(h10Dir, ["mv", "src/antiguo nombre.ts", "src/facturación ñ.ts"]);
+    writeTextFile(h10Dir, "src/nuevo archivo.ts", "export const n = 1;\n");
+    writeTextFile(h10Dir, "src/nota-sk_live_FAKE_FILE_TOKEN_1234567890.ts", "export const t = 1;\n");
+    writeTextFile(h10Dir, ".env", "DATABASE_URL=postgresql://u:FAKE_H10_PASS_2@localhost/db\n");
+    writeTextFile(h10Dir, "secrets.json", '{"k":"FAKE_H10_SECRET"}\n');
+
+    const compactRes = await runCli(["git", "summary", "--project", h10Dir, "--compact"]);
+    assert.equal(compactRes.exitCode, EXIT_CODE.OK);
+    assert.equal(compactRes.stderr, "");
+    const out = compactRes.stdout;
+    assert.ok(out.includes("state=dirty"));
+    assert.ok(out.includes("RENAMED (1/1): src/antiguo nombre.ts -> src/facturación ñ.ts"), `Missing rename in:\n${out}`);
+    assert.ok(out.includes("DELETED (1/1): src/obsoleto.ts"), `Missing deletion in:\n${out}`);
+    assert.ok(out.includes("STAGED (2/2): src/facturación ñ.ts, src/obsoleto.ts"), `Missing staged list in:\n${out}`);
+    assert.ok(out.includes("UNSTAGED (1/1): src/base.ts"), `Missing unstaged list in:\n${out}`);
+    assert.ok(out.includes("UNTRACKED (2/2):"), `Missing untracked list in:\n${out}`);
+    assert.ok(out.includes("SENSITIVE_PROTECTED 2"), `Missing sensitive protection count in:\n${out}`);
+    assert.equal(out.includes(".env"), false, "Sensitive .env path must not be exposed in compact path list");
+    assert.equal(out.includes("secrets.json"), false, "Sensitive secrets.json path must not be exposed in compact path list");
+    assert.equal(out.includes("FAKE_FILE_TOKEN_1234567890"), false, "Secret in filename must be redacted");
+    assert.ok(out.includes("[REDACTED_TOKEN]"));
+
+    // Verify JSON compact preserves schema + additive renames/deleted/sensitive without leaking sensitive paths.
+    const jsonCompact = await runCli(["git", "summary", "--project", h10Dir, "--json", "--compact"]);
+    assert.equal(jsonCompact.exitCode, EXIT_CODE.OK);
+    const parsedJc = JSON.parse(jsonCompact.stdout) as {
+      data: {
+        clean: boolean;
+        counts: { deleted: number; renamed: number; sensitive: number };
+        renames: Array<{ from: string; to: string }>;
+        deleted: string[];
+        modified: string[];
+        untracked: string[];
+      };
+    };
+    assert.equal(parsedJc.data.clean, false);
+    assert.equal(parsedJc.data.counts.deleted, 1);
+    assert.equal(parsedJc.data.counts.renamed, 1);
+    assert.equal(parsedJc.data.counts.sensitive, 2);
+    assert.deepEqual(parsedJc.data.renames, [{ from: "src/antiguo nombre.ts", to: "src/facturación ñ.ts" }]);
+    assert.deepEqual(parsedJc.data.deleted, ["src/obsoleto.ts"]);
+    assert.equal(parsedJc.data.modified.includes(".env"), false);
+    assert.equal(parsedJc.data.untracked.includes("secrets.json"), false);
+
+    // 3) Truncation & deterministic order on many files (25 untracked files + --limit 4).
+    for (let i = 1; i <= 25; i += 1) {
+      writeTextFile(h10Dir, `src/bulk/file-${String(i).padStart(2, "0")}.ts`, `export const f = ${i};\n`);
+    }
+    const bulkDefault = await runCli(["git", "summary", "--project", h10Dir, "--compact"]);
+    assert.equal(bulkDefault.exitCode, EXIT_CODE.OK);
+    assert.ok(bulkDefault.stdout.includes("TRUNCATED omitted="), `Expected truncation indicator:\n${bulkDefault.stdout}`);
+    assert.ok(bulkDefault.stdout.includes("omitted"));
+    assert.ok(Buffer.byteLength(bulkDefault.stdout, "utf8") < 2600, "Compact output must stay bounded on bulk changes");
+
+    const bulkLimited = await runCli(["git", "summary", "--project", h10Dir, "--compact", "--limit", "4"]);
+    assert.equal(bulkLimited.exitCode, EXIT_CODE.OK);
+    assert.ok(bulkLimited.stdout.includes("UNTRACKED (4/27):"), `Expected --limit 4 respected:\n${bulkLimited.stdout}`);
+    assert.ok(bulkLimited.stdout.includes("...+23 omitted"));
+  });
 });

@@ -14,6 +14,11 @@ export interface GitExecOptions {
   literalPathspecs?: boolean;
 }
 
+export interface StatusRenameEntry {
+  from: string;
+  to: string;
+}
+
 export interface ParsedPorcelainV2 {
   branch: string;
   detached: boolean;
@@ -23,6 +28,8 @@ export interface ParsedPorcelainV2 {
   staged: string[];
   modified: string[];
   untracked: string[];
+  deleted: string[];
+  renames: StatusRenameEntry[];
   conflicts: string[];
 }
 
@@ -124,6 +131,8 @@ export function parseGitStatusPorcelainV2Z(raw: string): ParsedPorcelainV2 {
   const staged: string[] = [];
   const modified: string[] = [];
   const untracked: string[] = [];
+  const deletedSet = new Set<string>();
+  const renames: StatusRenameEntry[] = [];
   const conflicts: string[] = [];
 
   const tokens = splitNulTokens(raw);
@@ -160,21 +169,31 @@ export function parseGitStatusPorcelainV2Z(raw: string): ParsedPorcelainV2 {
         if (xy[1] && xy[1] !== ".") {
           modified.push(filePath);
         }
+        if (xy[0] === "D" || xy[1] === "D") {
+          deletedSet.add(filePath);
+        }
       }
     } else if (token.startsWith("2 ")) {
       // 2 XY sub mH mI mW hH hI Xscore <destPath>\0<origPath>\0
       const xy = token.slice(2, 4);
       const destPath = extractFieldAfterSpaces(token, 9);
-      // Consume the paired <origPath> NUL token so it is never parsed as a standalone record.
+      // Capture and consume the paired <origPath> NUL token so rename provenance is preserved.
+      const origPath = i + 1 < tokens.length ? (tokens[i + 1] ?? "") : "";
       if (i + 1 < tokens.length) {
         i += 1;
       }
       if (destPath) {
+        if (origPath) {
+          renames.push({ from: origPath, to: destPath });
+        }
         if (xy[0] && xy[0] !== ".") {
           staged.push(destPath);
         }
         if (xy[1] && xy[1] !== ".") {
           modified.push(destPath);
+        }
+        if (xy[0] === "D" || xy[1] === "D") {
+          deletedSet.add(destPath);
         }
       }
     } else if (token.startsWith("u ")) {
@@ -191,7 +210,15 @@ export function parseGitStatusPorcelainV2Z(raw: string): ParsedPorcelainV2 {
     }
   }
 
-  return { branch, detached, upstream, ahead, behind, staged, modified, untracked, conflicts };
+  const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  staged.sort(cmpStr);
+  modified.sort(cmpStr);
+  untracked.sort(cmpStr);
+  conflicts.sort(cmpStr);
+  const deleted = [...deletedSet].sort(cmpStr);
+  renames.sort((a, b) => cmpStr(a.to, b.to) || cmpStr(a.from, b.from));
+
+  return { branch, detached, upstream, ahead, behind, staged, modified, untracked, deleted, renames, conflicts };
 }
 
 /**
