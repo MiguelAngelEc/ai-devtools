@@ -286,4 +286,195 @@ describe("reports summary: Vitest, Playwright, JSONL streaming, retries, and inc
     };
     assert.ok(expEnv.data.incompleteReports.some((i) => i.reason === "unrecognized_report_format"));
   });
+
+  it("H14 characterization: preserves exact behavior for empty files, malformed/non-object JSON, Unicode paths, suite errors, global errors, retries, absent optional fields, and H20 secrets", async () => {
+    const charDir = path.join(tempDir, "h14-char");
+    const h20Token = "sk_live_H14_CHAR_TOKEN_1234567890";
+
+    // Empty .json and .jsonl
+    writeTextFile(charDir, "empty.json", "");
+    writeTextFile(charDir, "empty.jsonl", "\n   \n");
+
+    // Non-object JSON root (array) — ignored in --dir, flagged when passed with --file
+    writeTextFile(charDir, "list.json", "[1, 2, 3]");
+
+    // Malformed JSON
+    writeTextFile(charDir, "invalid.json", "{bad");
+
+    // Vitest: missing testResults + reported total > counted + suite failure without assertions + Unicode path
+    writeTextFile(
+      charDir,
+      "módulo crédito/vitest-missing.json",
+      JSON.stringify({ numTotalTests: 5, numPassedTests: 2, numFailedTests: 0 }),
+    );
+    writeTextFile(
+      charDir,
+      "módulo crédito/vitest-suite-err.json",
+      JSON.stringify({
+        numTotalTests: 1,
+        numPassedTests: 0,
+        numFailedTests: 1,
+        testResults: [
+          {
+            name: "src/módulo crédito/fallo ñ.test.ts",
+            status: "failed",
+            message: `Error al importar_mod_${h20Token}`,
+            assertionResults: [],
+          },
+        ],
+      }),
+    );
+
+    // Playwright: nested suite, missing stats, global errors[], result.errors[], fallback status, absent file/line
+    writeTextFile(
+      charDir,
+      "playwright-edge.json",
+      JSON.stringify({
+        suites: [
+          {
+            title: "root suite",
+            suites: [
+              {
+                title: "nested ñ",
+                specs: [
+                  {
+                    title: "err from errors array",
+                    tests: [
+                      {
+                        status: "unexpected",
+                        results: [
+                          { status: "failed", duration: 150, errors: [{ message: `pw_${h20Token}` }] },
+                        ],
+                      },
+                    ],
+                  },
+                  {
+                    title: "fallback passed",
+                    tests: [{ status: "other", results: [{ status: "passed", duration: 50 }] }],
+                  },
+                  {
+                    title: "fallback skipped",
+                    tests: [{ status: "other", results: [{ status: "skipped", duration: 10 }] }],
+                  },
+                  {
+                    title: "fallback failed",
+                    tests: [{ status: "other", results: [{ status: "failed", duration: 20 }] }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        errors: [{ message: `global_${h20Token}` }, "plain global error"],
+      }),
+    );
+
+    // JSONL: non-object records, durationSec, retries, string-only status variants, unknown status
+    writeTextFile(
+      charDir,
+      "records.jsonl",
+      [
+        "42",
+        "[]",
+        JSON.stringify({ suite: "sec-ok", status: "ok", durationSec: 1.5, retries: 2 }),
+        JSON.stringify({ suite: "str-skip", status: "skipped" }),
+        JSON.stringify({ suite: "str-fail", status: "error", error: `jsonl_${h20Token}` }),
+        JSON.stringify({ suite: "unknown-st", status: "mystery" }),
+        JSON.stringify({ suite: "counts-fail", passed: 1, failed: 2, skipped: 1, attempts: 3, retries: 2 }),
+      ].join("\n") + "\n",
+    );
+
+    const dirRes = await runCli(["reports", "summary", "--project", tempDir, "--dir", "h14-char", "--json"]);
+    assert.equal(dirRes.exitCode, EXIT_CODE.OK);
+    assert.equal(dirRes.stdout.includes(h20Token), false, "H20 token leaked in characterization run");
+
+    const parsed = JSON.parse(dirRes.stdout) as {
+      data: {
+        reportsAnalyzed: number;
+        ignoredNonReportsCount: number;
+        totals: { passed: number; failed: number; skipped: number; notRun: number; total: number; durationMs: number; retriedTests: number };
+        sources: Array<{ source: string; framework: string; passed: number; failed: number; skipped: number; notRun: number; total: number; incomplete: boolean }>;
+        failures: Array<{ framework: string; suite: string; title: string; file?: string; line?: number; attempts?: number; retries?: number; message: string }>;
+        incompleteReports: Array<{ source: string; reason: string }>;
+        redactionsCount: number;
+      };
+    };
+
+    // Deterministic sorted source order
+    const sourceNames = parsed.data.sources.map((s) => s.source);
+    assert.deepEqual(sourceNames, [...sourceNames].sort());
+    assert.equal(parsed.data.reportsAnalyzed, 7);
+    assert.equal(parsed.data.ignoredNonReportsCount, 1);
+
+    // Exact totals across all 7 sources
+    assert.deepEqual(parsed.data.totals, {
+      passed: 2 + 0 + 1 + 2,
+      failed: 0 + 1 + 2 + 3,
+      skipped: 0 + 0 + 1 + 2,
+      notRun: 3 + 0 + 0 + 1,
+      total: 5 + 1 + 4 + 8,
+      durationMs: 230 + 1500,
+      retriedTests: 4,
+    });
+    assert.equal(parsed.data.redactionsCount, 4);
+
+    // Specific incomplete reasons preserved
+    const reasons = parsed.data.incompleteReports.map((i) => i.reason);
+    assert.ok(reasons.includes("empty_file"));
+    assert.ok(reasons.includes("truncated_or_invalid_json"));
+    assert.ok(reasons.includes("missing_testResults_array"));
+    assert.ok(reasons.includes("reported_total_exceeds_counted_results"));
+    assert.ok(reasons.some((r) => r.startsWith("suite_failed_without_assertions:")));
+    assert.ok(reasons.includes("missing_playwright_stats"));
+    assert.ok(reasons.includes("global_playwright_errors:2"));
+    assert.ok(reasons.includes("malformed_jsonl_lines:2"));
+
+    // Absent optional fields are omitted (exactOptionalPropertyTypes cleanliness)
+    const globalFail = parsed.data.failures.find((f) => f.title === "Playwright top-level error");
+    assert.ok(globalFail);
+    assert.equal("file" in globalFail, false);
+    assert.equal("line" in globalFail, false);
+
+    // Explicit --file on array root JSON flags unexpected_json_root
+    const expList = await runCli(["reports", "summary", "--project", tempDir, "--file", "h14-char/list.json", "--json"]);
+    assert.equal(expList.exitCode, EXIT_CODE.OK);
+    const expListParsed = JSON.parse(expList.stdout) as { data: { incompleteReports: Array<{ reason: string }> } };
+    assert.ok(expListParsed.data.incompleteReports.some((i) => i.reason === "unexpected_json_root"));
+  });
+
+  it("H14 characterization: preserves global counts when --limit truncates failures and reports JSONL truncation cleanly", async () => {
+    const truncDir = path.join(tempDir, "h14-trunc");
+    const lines = Array.from({ length: 80 }, (_, i) =>
+      JSON.stringify({ suite: `s-${i}`, status: "failed", passed: 1, failed: 2, skipped: 0, error: `err-${i}` }),
+    );
+    writeTextFile(truncDir, "many.jsonl", lines.join("\n") + "\n");
+
+    const tight = await runCli([
+      "reports",
+      "summary",
+      "--project",
+      tempDir,
+      "--file",
+      "h14-trunc/many.jsonl",
+      "--max-bytes",
+      "2000",
+      "--limit",
+      "2",
+      "--json",
+    ]);
+    assert.equal(tight.exitCode, EXIT_CODE.OK);
+    const tightData = JSON.parse(tight.stdout) as {
+      data: {
+        totals: { passed: number; failed: number };
+        failures: unknown[];
+        failuresTruncated: boolean;
+        incompleteReports: Array<{ reason: string }>;
+      };
+    };
+    assert.ok(tightData.data.totals.passed > 0 && tightData.data.totals.passed < 80);
+    assert.equal(tightData.data.totals.failed, tightData.data.totals.passed * 2);
+    assert.equal(tightData.data.failures.length, 2);
+    assert.equal(tightData.data.failuresTruncated, true);
+    assert.ok(tightData.data.incompleteReports.some((i) => i.reason.startsWith("read_truncated_at_")));
+  });
 });
