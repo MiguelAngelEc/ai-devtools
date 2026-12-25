@@ -1,9 +1,5 @@
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
-import { resolveCommand, ROOT_HELP } from "./commands/index.ts";
-import { getBoolFlag, parseArgs } from "./core/args.ts";
-import { validateCommandMaxBytes } from "./core/limits.ts";
-import { renderCommandOutput, renderErrorOutput } from "./core/output.ts";
 import { AIDEV_VERSION, AidevError, EXIT_CODE, type GlobalOptions } from "./core/types.ts";
 
 export interface CliRunOutput {
@@ -13,6 +9,15 @@ export interface CliRunOutput {
 }
 
 export async function runCli(argv: string[]): Promise<CliRunOutput> {
+  // Fast paths: avoid loading argument parser, output formatter, security, or command modules.
+  if (argv.length === 1 && (argv[0] === "--version" || argv[0] === "-v")) {
+    return { exitCode: EXIT_CODE.OK, stdout: `aidev ${AIDEV_VERSION}\n`, stderr: "" };
+  }
+  if (argv.length === 0 || (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h"))) {
+    const { ROOT_HELP } = await import("./commands/help.ts");
+    return { exitCode: EXIT_CODE.OK, stdout: ROOT_HELP, stderr: "" };
+  }
+
   const started = performance.now();
   // Pre-detect --json/--compact so errors thrown during parseArgs still honor structured error output.
   let globalOpts: GlobalOptions = {
@@ -23,6 +28,11 @@ export async function runCli(argv: string[]): Promise<CliRunOutput> {
   let commandLabel = "aidev";
 
   try {
+    const [{ getBoolFlag, parseArgs }, { resolveCommand, ROOT_HELP }] = await Promise.all([
+      import("./core/args.ts"),
+      import("./commands/index.ts"),
+    ]);
+
     const parsed = parseArgs(argv);
     globalOpts = parsed.global;
 
@@ -41,9 +51,17 @@ export async function runCli(argv: string[]): Promise<CliRunOutput> {
       return { exitCode: EXIT_CODE.OK, stdout: helpText ?? ROOT_HELP, stderr: "" };
     }
 
-    validateCommandMaxBytes(registration.key, parsed.global.maxBytes);
+    if (parsed.global.maxBytes !== undefined) {
+      const { validateCommandMaxBytes } = await import("./core/limits.ts");
+      validateCommandMaxBytes(registration.key, parsed.global.maxBytes);
+    }
 
-    const result = await registration.run(parsed);
+    const [run, { renderCommandOutput }] = await Promise.all([
+      registration.loadRun(),
+      import("./core/output.ts"),
+    ]);
+
+    const result = await run(parsed);
     const durationMs = Math.round(performance.now() - started);
     const rendered = renderCommandOutput(result, parsed.global, durationMs);
     return {
@@ -52,6 +70,7 @@ export async function runCli(argv: string[]): Promise<CliRunOutput> {
       stderr: rendered.stderr,
     };
   } catch (err: unknown) {
+    const { renderErrorOutput } = await import("./core/output.ts");
     if (err instanceof AidevError) {
       const rendered = renderErrorOutput(commandLabel, err.code, err.message, err.exitCode, globalOpts);
       return { exitCode: err.exitCode, stdout: rendered.stdout, stderr: rendered.stderr };
@@ -62,11 +81,8 @@ export async function runCli(argv: string[]): Promise<CliRunOutput> {
   }
 }
 
-const isDirectRun =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-
-if (isDirectRun) {
-  const res = await runCli(process.argv.slice(2));
+export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
+  const res = await runCli(argv);
   if (res.stdout) {
     process.stdout.write(res.stdout);
   }
@@ -74,4 +90,11 @@ if (isDirectRun) {
     process.stderr.write(res.stderr);
   }
   process.exit(res.exitCode);
+}
+
+const isDirectRun =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectRun) {
+  await main(process.argv.slice(2));
 }

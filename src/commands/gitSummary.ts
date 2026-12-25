@@ -49,18 +49,7 @@ export interface GitSummaryData {
   truncated: boolean;
 }
 
-export const GIT_SUMMARY_HELP = `Uso: aidev git summary [opciones]
-
-Resume el estado local de Git sin ejecutar fetch ni conexiones externas (solo lectura).
-
-Opciones:
-  --project <ruta>   Repositorio a inspeccionar (defecto: CWD)
-  --config <ruta>    Ruta a aidev.config.json
-  --limit <n>        Maximo de rutas listadas por categoria (defecto: config limits.maxItems)
-  --json             Salida JSON estructurada
-  --compact          Salida minima optimizada para agentes IA
-  --help, -h         Muestra esta ayuda
-`;
+export { GIT_SUMMARY_HELP } from "./help.ts";
 
 export function parseWorktreePorcelain(raw: string): WorktreeInfo[] {
   const result: WorktreeInfo[] = [];

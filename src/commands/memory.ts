@@ -18,21 +18,7 @@ export interface MemoryData {
   thresholds: MemoryThresholds;
 }
 
-export const MEMORY_HELP = `Uso: aidev memory [opciones]
-
-Reporta uso actual de memoria RAM y evalua umbrales configurables (solo lectura).
-
-Opciones:
-  --project <ruta>     Proyecto para cargar umbrales de aidev.config.json
-  --config <ruta>      Ruta a aidev.config.json
-  --warn-pct <n>       Umbral de advertencia en % (defecto: 80)
-  --critical-pct <n>   Umbral critico en % (defecto: 90)
-  --min-free-mb <n>    Minimo de RAM libre en MB antes de estado critico (defecto: 1200)
-  --fail-on-critical   Devuelve codigo de salida 3 si el estado es 'critical'
-  --json               Salida JSON estructurada
-  --compact            Salida minima optimizada para agentes IA
-  --help, -h           Muestra esta ayuda
-`;
+export { MEMORY_HELP } from "./help.ts";
 
 export function evaluateMemorySnapshot(
   totalBytes: number,

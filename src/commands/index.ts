@@ -1,51 +1,55 @@
-import { DOCTOR_HELP, runDoctor } from "./doctor.ts";
-import { GIT_DIFF_HELP, runGitDiff } from "./gitDiff.ts";
-import { GIT_SUMMARY_HELP, runGitSummary } from "./gitSummary.ts";
-import { MEMORY_HELP, runMemory } from "./memory.ts";
-import { PROCESSES_HELP, runProcesses } from "./processes.ts";
-import { REPORTS_SUMMARY_HELP, runReportsSummary } from "./reportsSummary.ts";
-import { AIDEV_VERSION, CliUsageError, type CommandResult, type ParsedArgs } from "../core/types.ts";
+import { CliUsageError, type CommandResult, type ParsedArgs } from "../core/types.ts";
+import {
+  DOCTOR_HELP,
+  GIT_DIFF_HELP,
+  GIT_SUMMARY_HELP,
+  MEMORY_HELP,
+  PROCESSES_HELP,
+  REPORTS_SUMMARY_HELP,
+  ROOT_HELP,
+} from "./help.ts";
+
+export { ROOT_HELP };
 
 export interface CommandRegistration {
   key: string;
   help: string;
-  run: (parsed: ParsedArgs) => Promise<CommandResult>;
+  loadRun: () => Promise<(parsed: ParsedArgs) => Promise<CommandResult>>;
 }
 
-export const ROOT_HELP = `AI DevTools (aidev) v${AIDEV_VERSION}
-CLI universal, ligera y de solo lectura para agentes IA y desarrolladores humanos.
-
-Comandos disponibles (Fase 1 MVP):
-  aidev doctor            Diagnostico compacto del entorno (SO, Node, gestores, Git, herramientas)
-  aidev memory            Estado de memoria RAM y umbrales configurables
-  aidev processes         Procesos de desarrollo relevantes agrupados (sin argumentos sensibles)
-  aidev git summary       Resumen local de rama, commit, cambios, conflictos y worktrees (sin red)
-  aidev git diff          Diff acotado por modulo, redactado y listo para revision IA
-  aidev reports summary   Resumen de reportes existentes de Vitest, Playwright y JSONL
-
-Opciones universales:
-  --help, -h              Ayuda del comando
-  --json                  Salida JSON estructurada en stdout
-  --compact               Salida minima optimizada para bajo consumo de tokens
-  --limit <n>             Limite de registros/archivos devueltos
-  --max-bytes <n>         Limite de bytes de salida o lectura
-  --project <ruta>        Directorio raiz del proyecto objetivo (defecto: CWD)
-  --config <ruta>         Ruta a aidev.config.json declarativo
-
-Codigos de salida:
-  0  Exito (ok / warn)
-  1  Error operativo o de ejecucion (ej. no es repo Git, reporte inexistente)
-  2  Argumentos o configuracion invalida
-  3  Bloqueo de seguridad o guardia de recursos (ruta/symlink inseguro, archivo sensible, RAM critica con --fail-on-critical)
-`;
-
+// Single source of truth for command dispatch with native lazy dynamic imports.
+// Never statically imports command implementations so unrelated modules stay unloaded.
 const REGISTRY: Record<string, CommandRegistration> = {
-  doctor: { key: "doctor", help: DOCTOR_HELP, run: runDoctor },
-  memory: { key: "memory", help: MEMORY_HELP, run: runMemory },
-  processes: { key: "processes", help: PROCESSES_HELP, run: runProcesses },
-  "git summary": { key: "git summary", help: GIT_SUMMARY_HELP, run: runGitSummary },
-  "git diff": { key: "git diff", help: GIT_DIFF_HELP, run: runGitDiff },
-  "reports summary": { key: "reports summary", help: REPORTS_SUMMARY_HELP, run: runReportsSummary },
+  doctor: {
+    key: "doctor",
+    help: DOCTOR_HELP,
+    loadRun: async () => (await import("./doctor.ts")).runDoctor,
+  },
+  memory: {
+    key: "memory",
+    help: MEMORY_HELP,
+    loadRun: async () => (await import("./memory.ts")).runMemory,
+  },
+  processes: {
+    key: "processes",
+    help: PROCESSES_HELP,
+    loadRun: async () => (await import("./processes.ts")).runProcesses,
+  },
+  "git summary": {
+    key: "git summary",
+    help: GIT_SUMMARY_HELP,
+    loadRun: async () => (await import("./gitSummary.ts")).runGitSummary,
+  },
+  "git diff": {
+    key: "git diff",
+    help: GIT_DIFF_HELP,
+    loadRun: async () => (await import("./gitDiff.ts")).runGitDiff,
+  },
+  "reports summary": {
+    key: "reports summary",
+    help: REPORTS_SUMMARY_HELP,
+    loadRun: async () => (await import("./reportsSummary.ts")).runReportsSummary,
+  },
 };
 
 export function resolveCommand(positionals: string[]): { registration: CommandRegistration | null; helpText: string | null } {

@@ -97,21 +97,7 @@ function sanitizeField(raw: string, maxChars: number): { text: string; redaction
   return { text: res.text, redactions: res.redactionsCount };
 }
 
-export const REPORTS_SUMMARY_HELP = `Uso: aidev reports summary [opciones]
-
-Lee y resume reportes existentes de Vitest, Playwright y JSONL sin ejecutar pruebas (solo lectura).
-
-Opciones:
-  --file <ruta>      Archivo de reporte especifico (repetible, dentro de --project)
-  --dir <ruta>       Directorio con reportes JSON/JSONL (dentro de --project)
-  --limit <n>        Maximo de fallos detallados devueltos (defecto: config limits.maxItems)
-  --max-bytes <n>    Limite de bytes leidos por archivo de reporte (defecto: config limits.maxReportBytes)
-  --project <ruta>   Proyecto a inspeccionar (defecto: CWD)
-  --config <ruta>    Ruta a aidev.config.json
-  --json             Salida JSON estructurada
-  --compact          Salida minima optimizada para agentes IA
-  --help, -h         Muestra esta ayuda
-`;
+export { REPORTS_SUMMARY_HELP } from "./help.ts";
 
 function parseVitestJson(
   relSource: string,

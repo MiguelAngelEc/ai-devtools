@@ -90,18 +90,7 @@ export const DEFAULT_DOCTOR_TOOLS: ToolSpec[] = [
   { name: "go", versionArgs: ["version"], category: "aux" },
 ];
 
-export const DOCTOR_HELP = `Uso: aidev doctor [opciones]
-
-Diagnostica el entorno local de forma compacta y de solo lectura.
-
-Opciones:
-  --fast             Detecta herramientas localmente en PATH sin ejecutar binarios ni consultar versiones
-  --project <ruta>   Directorio de proyecto a inspeccionar (defecto: CWD)
-  --config <ruta>    Ruta a aidev.config.json
-  --json             Salida JSON estructurada
-  --compact          Salida minima optimizada para agentes IA
-  --help, -h         Muestra esta ayuda
-`;
+export { DOCTOR_HELP } from "./help.ts";
 
 function extractFirstVersionLine(raw: string): string | null {
   const line = raw

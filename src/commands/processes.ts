@@ -35,20 +35,7 @@ export interface ProcessesData {
   argumentsOmittedForSecurity: true;
 }
 
-export const PROCESSES_HELP = `Uso: aidev processes [opciones]
-
-Inspecciona procesos de desarrollo relevantes en modo estrictamente de solo lectura.
-Nunca cierra procesos ni expone argumentos de linea de comandos que puedan contener secretos.
-
-Opciones:
-  --all              Incluye todos los procesos del sistema (defecto: solo desarrollo/IA)
-  --limit <n>        Maximo de procesos y grupos devueltos (defecto: config limits.maxItems)
-  --project <ruta>   Proyecto para cargar aidev.config.json
-  --config <ruta>    Ruta a aidev.config.json
-  --json             Salida JSON estructurada
-  --compact          Salida minima optimizada para agentes IA
-  --help, -h         Muestra esta ayuda
-`;
+export { PROCESSES_HELP } from "./help.ts";
 
 const DEV_PROCESS_PATTERNS: RegExp[] = [
   /^node(\.exe)?$/i,

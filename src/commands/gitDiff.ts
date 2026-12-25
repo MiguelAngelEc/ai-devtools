@@ -83,26 +83,7 @@ export interface GitDiffData {
   diff: string;
 }
 
-export const GIT_DIFF_HELP = `Uso: aidev git diff [opciones]
-
-Prepara un diff acotado, seguro y redactado para revision por agentes IA (solo lectura).
-
-Opciones:
-  --mode <m>           unstaged | staged | all | commit (defecto: unstaged)
-  --commit <ref>       Commit especifico a inspeccionar (activa mode=commit)
-  --range <a..b>       Rango de commits a inspeccionar (activa mode=commit)
-  --files <a,b>        Lista de archivos especificos a incluir (repetible)
-  --path <ruta>        Filtra por carpeta o ruta relativa (repetible)
-  --include-untracked  Incluye archivos nuevos tras validar exclusiones/sensibilidad (defecto: off)
-  --stat-only          Devuelve solo resumen por modulo y archivos, sin cuerpo de diff
-  --limit <n>          Maximo de archivos incluidos en el diff (defecto: config limits.maxItems)
-  --max-bytes <n>      Limite de bytes del cuerpo del diff (defecto: config limits.maxDiffBytes)
-  --project <ruta>     Repositorio a inspeccionar (defecto: CWD)
-  --config <ruta>      Ruta a aidev.config.json
-  --json               Salida JSON estructurada
-  --compact            Salida compacta optimizada para agentes IA
-  --help, -h           Muestra esta ayuda
-`;
+export { GIT_DIFF_HELP } from "./help.ts";
 
 function validateGitRef(ref: string, flagName: string): string {
   const trimmed = ref.trim();
