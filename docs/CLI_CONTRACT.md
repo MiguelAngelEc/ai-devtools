@@ -92,7 +92,7 @@ Una sola linea, sin indentacion ni metadatos redundantes:
   - Los reportes `.jsonl` se leen linea por linea mediante `fs.createReadStream` + `node:readline`, cortando limpiamente al alcanzar `maxReportBytes` (`[256..20000000]` via `--max-bytes`, defecto `2_097_152` en `aidev.config.json`) sin cargar el archivo completo en memoria.
   - Los archivos JSON de reportes y archivos nuevos en `git diff --include-untracked` se leen con `readFileBounded` (`fs.readSync` con buffer acotado), detectando bytes nulos para descartar binarios antes de decodificar texto.
   - Los limites de lectura/procesamiento de reportes (`<= 20 MB`) estan aislados de `git diff` (`<= 5 MB` por CLI; `<= 2 MB` en `aidev.config.json`; defecto `32_768` B / `12_288` B en `--compact`) y de la presentacion humana (`<= 5 MB`).
-  - El buffer de captura de subprocesos para patches de `git diff` se acota con `min(8 MiB, max(4 MiB, maxDiffBytes + 1 MiB))` (techo estricto de `8 MiB`). Si un diff crudo excede dicho techo, la operacion se rechaza explicitamente con error operativo (sin perdida silenciosa).
+  - El buffer de captura de subprocesos para patches de `git diff` se acota con `min(8 MiB, max(4 MiB, maxDiffBytes + 1 MiB))`: tiene un techo defensivo de `8 MiB` (`8.388.608` bytes) y, con el limite actual de `git diff --max-bytes` (`5.000.000` bytes), un maximo efectivo de `6.048.576` bytes (`5.000.000 + 1.048.576`). Si un diff crudo excede dicho limite, la operacion se rechaza explicitamente con error operativo (sin perdida silenciosa).
   - `truncateUtf8` retrocede hasta un limite valido de punto de codigo UTF-8 para evitar caracteres de reemplazo (`U+FFFD`) o excesos de bytes con tildes, `ñ` o emojis. Los envolventes `--json` nunca se truncan a nivel de bytes.
 
 ---
@@ -142,3 +142,12 @@ Una sola linea, sin indentacion ni metadatos redundantes:
 - **Limitaciones tecnicas documentadas (bibliotecas estandar en Windows):**
   - Windows `CreateProcessW` no puede ejecutar archivos `.cmd`/`.bat` sin `cmd.exe`, por lo que `aidev` valida estrictamente la ruta y argumentos contra metacaracteres de `cmd.exe` (`&|<>^%"!`;$\r\n`) y rechaza rutas no seguras como `disallowed_path`.
   - La terminacion del arbol de procesos en Windows depende de `System32\taskkill.exe /PID <pid> /T /F` (con respaldo `child.kill("SIGKILL")`), y en un escenario extremo donde un proceso hijo desprenda procesos fuera del arbol o `taskkill.exe` sea bloqueado por politicas del sistema, Node.js estandar sin APIs nativas Win32 Job Objects no puede garantizar el cierre de procesos desacoplados.
+
+---
+
+## 9. Arquitectura de arranque, carga diferida y lanzadores
+
+- **Carga diferida por comando:** `src/cli.ts` y `src/commands/index.ts` cargan cada comando mediante `import()` dinamico nativo y centralizan los textos de ayuda en `src/commands/help.ts`. `--version` carga solo 2 modulos propios (`cli.ts`, `types.ts`) y `--help` 3 modulos (`cli.ts`, `help.ts`, `types.ts`), evitando cargar comandos ajenos, parsers de reportes o motor Git cuando no se usan.
+- **Lanzadores y procesos Node:**
+  - `node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts ...`, `bin/aidev.ps1` (dentro de una sesion PowerShell) y `node --experimental-strip-types --disable-warning=ExperimentalWarning bin/aidev.mjs ...` ejecutan en **1 unico proceso Node.js** (en Node >= 22.18/23.6+ tambien `node bin/aidev.mjs` sin flags).
+  - En Node 22.6..22.17 (incluido `v22.14.0`), invocar `node bin/aidev.mjs` sin `--experimental-strip-types` conserva un respaldo de compatibilidad de 2 procesos Node (`spawnSync`) porque `process.features.typescript` es `false` y el enfoque alternativo con `module.register` resulto mas lento y contamina `stderr` con `ExperimentalWarning`.
