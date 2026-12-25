@@ -87,6 +87,10 @@ describe("startup lazy loading and launchers (H11)", () => {
         "src/core/git.ts",
         "src/core/pathResolver.ts",
         "src/core/fs.ts",
+        "src/parsers/shared.ts",
+        "src/parsers/vitest.ts",
+        "src/parsers/playwright.ts",
+        "src/parsers/jsonl.ts",
       ]) {
         assert.equal(mem.modules.includes(forbidden), false, `memory must not load ${forbidden}`);
       }
@@ -106,10 +110,14 @@ describe("startup lazy loading and launchers (H11)", () => {
       assert.equal(gs.modules.includes("src/commands/reportsSummary.ts"), false);
       assert.equal(gs.modules.includes("src/commands/doctor.ts"), false);
 
-      // 7) reports summary avoids doctor, memory, processes, git
+      // 7) reports summary on Vitest-only dir loads vitest parser only (no playwright/jsonl/git/doctor)
       const rs = traceLoadedSrcModules(["reports", "summary", "--project", ws, "--dir", "reports", "--compact"]);
       assert.equal(rs.exitCode, EXIT_CODE.OK);
       assert.equal(rs.modules.includes("src/commands/reportsSummary.ts"), true);
+      assert.equal(rs.modules.includes("src/parsers/shared.ts"), true);
+      assert.equal(rs.modules.includes("src/parsers/vitest.ts"), true);
+      assert.equal(rs.modules.includes("src/parsers/playwright.ts"), false);
+      assert.equal(rs.modules.includes("src/parsers/jsonl.ts"), false);
       assert.equal(rs.modules.includes("src/core/git.ts"), false);
       assert.equal(rs.modules.includes("src/commands/doctor.ts"), false);
     } finally {
