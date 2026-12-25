@@ -216,24 +216,26 @@ const REDACTION_RULES: RedactionRule[] = [
     format: () => "[REDACTED_PRIVATE_KEY]",
   },
   {
-    pattern: /\b(postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?):\/\/([^:\s/@"'`]+):([^@\s/"'`]+)@/gi,
+    // H20: Use ASCII alphanumeric boundaries (?<![A-Za-z0-9]) instead of \b so underscore-prefixed
+    // identifiers/filenames (e.g. backup_postgresql://..., nota_sk_live_...) are also redacted.
+    pattern: /(?<![A-Za-z0-9])(postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?):\/\/([^:\s/@"'`]+):([^@\s/"'`]+)@/gi,
     format: (_m, proto) => `${proto}://[REDACTED_CREDENTIALS]@`,
   },
   {
-    pattern: /\b(Authorization\s*[:=]\s*(?:Bearer|Basic)\s+)[A-Za-z0-9._\-+/=]{8,}/gi,
+    pattern: /(?<![A-Za-z0-9])(Authorization\s*[:=]\s*(?:Bearer|Basic)\s+)[A-Za-z0-9._\-+/=]{8,}/gi,
     format: (_m, prefix) => `${prefix}[REDACTED]`,
   },
   {
-    // H7: Case-insensitive Bearer token redaction (does not match generic prose like "Basic authentication").
-    pattern: /\b(Bearer)\s+[A-Za-z0-9._\-+/=]{12,}/gi,
+    // H7 & H20: Case-insensitive Bearer token redaction (does not match generic prose like "Basic authentication").
+    pattern: /(?<![A-Za-z0-9])(Bearer)\s+[A-Za-z0-9._\-+/=]{12,}/gi,
     format: (_m, scheme) => `${scheme} [REDACTED]`,
   },
   {
-    pattern: /\b(sk_(?:live|test)_[A-Za-z0-9_-]{10,}|pk_(?:live|test)_[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
+    pattern: /(?<![A-Za-z0-9])(sk_(?:live|test)_[A-Za-z0-9_-]{10,}|pk_(?:live|test)_[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})(?![A-Za-z0-9])/g,
     format: () => "[REDACTED_TOKEN]",
   },
   {
-    pattern: /\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
+    pattern: /(?<![A-Za-z0-9])(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})(?![A-Za-z0-9])/g,
     format: () => "[REDACTED_JWT]",
   },
   {
